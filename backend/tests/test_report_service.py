@@ -34,11 +34,10 @@ class FakeStorage:
         self.fail_delete_count = 0
         self.signed_url_calls: list[str] = []
 
-    def upload(self, path, stream) -> None:
+    def upload(self, path, pdf_bytes) -> None:
         if self.fail_upload:
             raise StorageOperationError("upload", 503)
-        assert stream.read(5) == b"%PDF-"
-        stream.seek(0)
+        assert pdf_bytes.startswith(b"%PDF-")
         self.objects.add(path)
 
     def delete(self, path) -> None:

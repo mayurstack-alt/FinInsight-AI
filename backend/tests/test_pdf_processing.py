@@ -12,7 +12,10 @@ from app.config import get_settings
 from app.database import supabase_auth_users
 from app.modules.auth.models import Profile
 from app.modules.pdf_processing.cli import main as run_pdf_cli
-from app.modules.pdf_processing.detection import detect_financial_statements
+from app.modules.pdf_processing.detection import (
+    analyze_pages,
+    detect_financial_statements,
+)
 from app.modules.pdf_processing.loader import load_pdf
 from app.modules.pdf_processing.models import (
     ExtractionMethod,
@@ -20,7 +23,9 @@ from app.modules.pdf_processing.models import (
     FinancialValue,
     OCRPageResult,
     PageText,
+    PageType,
     PDFProcessingError,
+    StatementScope,
     StatementType,
     ValidationStatus,
 )
@@ -42,7 +47,9 @@ from tests.pdf_samples import (
 
 def _tesseract_available() -> bool:
     configured = get_settings().tesseract_cmd
-    return which("tesseract") is not None or bool(configured and Path(configured).is_file())
+    return which("tesseract") is not None or bool(
+        configured and Path(configured).is_file()
+    )
 
 
 class MemoryStorage:
@@ -62,7 +69,9 @@ def test_loader_extracts_page_indexed_text_metadata_and_blank_pages() -> None:
     document.new_page()
     page = document.new_page()
     page.insert_text((40, 50), "Cash flow statement")
-    document.set_metadata({"title": "Synthetic annual report", "author": "Test fixture"})
+    document.set_metadata(
+        {"title": "Synthetic annual report", "author": "Test fixture"}
+    )
     payload = document.tobytes()
     document.close()
 
@@ -73,7 +82,22 @@ def test_loader_extracts_page_indexed_text_metadata_and_blank_pages() -> None:
     assert loaded.pages[1].text == ""
     assert loaded.pages[1].insufficient_text
     assert loaded.metadata["title"] == "Synthetic annual report"
-    assert "author" not in loaded.metadata
+    assert loaded.metadata["author"] == "Test fixture"
+    assert loaded.pages[0].blocks
+    assert loaded.pages[0].page_width and loaded.pages[0].page_height
+
+
+def test_loader_preserves_pdf_and_printed_page_numbers_separately() -> None:
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((40, 50), "Annual report body text")
+    page.insert_text((290, 760), "- 17 -")
+    payload = document.tobytes()
+    document.close()
+
+    loaded = load_pdf(payload)
+    assert loaded.pages[0].page_number == 1
+    assert loaded.pages[0].printed_page_number == "17"
 
 
 def test_loader_rejects_corrupt_encrypted_and_oversized_inputs() -> None:
@@ -82,7 +106,9 @@ def test_loader_rejects_corrupt_encrypted_and_oversized_inputs() -> None:
 
     encrypted = pymupdf.open()
     encrypted.new_page()
-    encrypted_bytes = encrypted.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="user")
+    encrypted_bytes = encrypted.tobytes(
+        encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="user"
+    )
     encrypted.close()
     with pytest.raises(PDFProcessingError, match="pdf_encrypted"):
         load_pdf(encrypted_bytes)
@@ -104,13 +130,126 @@ def test_page_limit_is_enforced() -> None:
 def test_detection_uses_statement_headings_and_related_context() -> None:
     pages = [
         PageText(1, "Management discussion mentions revenue only.", 36, False, False),
-        PageText(2, "Statement of Profit and Loss Revenue Expenses Profit", 43, False, False),
-        PageText(3, "Statement of Financial Position Assets Liabilities Equity", 52, False, False),
-        PageText(4, "Statement of Cash Flows Operating Activities Investing Activities Financing Activities", 75, False, False),
+        PageText(
+            2, "Statement of Profit and Loss Revenue Expenses Profit", 43, False, False
+        ),
+        PageText(
+            3,
+            "Statement of Financial Position Assets Liabilities Equity",
+            52,
+            False,
+            False,
+        ),
+        PageText(
+            4,
+            "Statement of Cash Flows Operating Activities Investing Activities Financing Activities",
+            75,
+            False,
+            False,
+        ),
     ]
     detections = detect_financial_statements(pages)
-    assert {item.statement_type for item in detections} == set(StatementType)
+    assert {item.statement_type for item in detections} == {
+        StatementType.INCOME_STATEMENT,
+        StatementType.BALANCE_SHEET,
+        StatementType.CASH_FLOW_STATEMENT,
+    }
     assert all(item.confidence >= 0.8 for item in detections)
+
+
+def test_candidate_classification_rejects_contents_and_auditor_references() -> None:
+    from app.modules.pdf_processing.detection import (
+        classify_candidate_pages,
+        identify_candidate_pages,
+    )
+
+    pages = [
+        PageText(
+            1, "Table of Contents\nBalance Sheet ............ 152", 44, False, False
+        ),
+        PageText(
+            2,
+            "Independent Auditor's Report. We audited the Balance Sheet and financial statements; assets, liabilities, equity.",
+            110,
+            False,
+            False,
+        ),
+        PageText(
+            3,
+            "Consolidated Balance Sheet\nAs at 31 March 2025\nTotal assets 100 90\nTotal liabilities 60 50\nTotal equity 40 40",
+            120,
+            False,
+            False,
+        ),
+    ]
+    candidates = identify_candidate_pages(pages)
+    classifications = classify_candidate_pages(pages, candidates)
+    assert classifications[0].page_type is PageType.TABLE_OF_CONTENTS
+    assert classifications[1].page_type is PageType.AUDITOR_REPORT
+    assert classifications[2].page_type is PageType.FINANCIAL_STATEMENT
+    assert classifications[2].statement_type is StatementType.BALANCE_SHEET
+    assert classifications[2].scope is StatementScope.CONSOLIDATED
+
+
+def test_complete_statement_includes_continuation_without_heading_or_matching_width() -> (
+    None
+):
+    pages = [
+        PageText(
+            1,
+            "Standalone Statement of Financial Position\nAs at 31 March 2025\nTotal assets 100 90\nTotal liabilities 60 50\nTotal equity 40 40",
+            120,
+            False,
+            False,
+        ),
+        PageText(
+            2,
+            "Property, plant and equipment 20 18\nCash and cash equivalents 80 72\nOther financial assets 30 28\nOther items 10 9",
+            105,
+            False,
+            False,
+        ),
+        PageText(
+            3,
+            "Notes to the Financial Statements\nCash, receivables and other disclosures 50 40",
+            80,
+            False,
+            False,
+        ),
+    ]
+    _candidates, classifications, statements = analyze_pages(pages)
+    assert len(statements) == 1
+    assert statements[0].page_numbers == [1, 2]
+    assert statements[0].start_page == 1 and statements[0].end_page == 2
+    assert "inferred_continuation" in classifications[1].evidence
+    assert classifications[2].page_type is PageType.NOTES
+
+
+def test_standalone_and_consolidated_statements_remain_separate() -> None:
+    pages = [
+        PageText(
+            1,
+            "Standalone Balance Sheet\nAs at 31 March 2025\nAssets 100 90\nLiabilities 60 50\nEquity 40 40",
+            100,
+            False,
+            False,
+        ),
+        PageText(2, "Management discussion and analysis", 36, False, False),
+        PageText(
+            3,
+            "Consolidated Balance Sheet\nAs at 31 March 2025\nAssets 200 180\nLiabilities 120 100\nEquity 80 80",
+            110,
+            False,
+            False,
+        ),
+    ]
+    statements = detect_financial_statements(pages)
+    assert len(statements) == 2
+    assert {statement.scope for statement in statements} == {
+        StatementScope.STANDALONE,
+        StatementScope.CONSOLIDATED,
+    }
+    assert statements[0].statement_id != statements[1].statement_id
 
 
 def test_native_table_extraction_preserves_pages_and_continuation() -> None:
@@ -120,8 +259,16 @@ def test_native_table_extraction_preserves_pages_and_continuation() -> None:
 
     detections = detect_financial_statements(loaded.pages)
     tables, warnings = extract_financial_tables(payload, loaded.pages, detections)
-    assert {table.statement_type for table in tables} == set(StatementType)
-    income = [table for table in tables if table.statement_type is StatementType.INCOME_STATEMENT]
+    assert {table.statement_type for table in tables} == {
+        StatementType.INCOME_STATEMENT,
+        StatementType.BALANCE_SHEET,
+        StatementType.CASH_FLOW_STATEMENT,
+    }
+    income = [
+        table
+        for table in tables
+        if table.statement_type is StatementType.INCOME_STATEMENT
+    ]
     assert len(income) == 2
     assert income[0].table_ref == "p1-t1"
     assert income[1].continued_from == income[0].table_ref
@@ -129,7 +276,76 @@ def test_native_table_extraction_preserves_pages_and_continuation() -> None:
     assert not warnings
 
 
-def test_cleaning_handles_negative_formats_periods_currency_and_missing_values() -> None:
+def test_table_continuation_with_changed_width_keeps_reference_but_not_guessed_headers() -> (
+    None
+):
+    from app.modules.pdf_processing.tables import _make_table
+
+    previous = FinancialTable(
+        table_ref="p10-t1",
+        page_number=10,
+        statement_type=StatementType.BALANCE_SHEET,
+        rows=[["Total assets", "100", "90"]],
+        headers=["Particulars", "FY2025", "FY2024"],
+        scope=StatementScope.STANDALONE,
+        statement_id="balance_sheet:standalone:10",
+    )
+    continued = _make_table(
+        ref="p11-t1",
+        page_number=11,
+        statement_type=StatementType.BALANCE_SHEET,
+        raw_rows=[["Cash and equivalents", "20"], ["Receivables", "30"]],
+        context="",
+        method=ExtractionMethod.PDF_TEXT,
+        confidence=None,
+        previous=previous,
+        scope=StatementScope.STANDALONE,
+        statement_id="balance_sheet:standalone:10",
+        printed_page_number="88",
+    )
+    assert continued is not None
+    assert continued.continued_from == previous.table_ref
+    assert continued.headers == ["label", "column_1"]
+    assert "continuation_header_mapping_uncertain" in continued.warnings
+    assert continued.printed_page_number == "88"
+
+
+def test_table_continuation_with_repeated_period_headers_is_linked() -> None:
+    from app.modules.pdf_processing.tables import _make_table
+
+    previous = FinancialTable(
+        table_ref="p10-t1",
+        page_number=10,
+        statement_type=StatementType.BALANCE_SHEET,
+        rows=[["Total assets", "100", "90"]],
+        headers=["Particulars", "FY2025", "FY2024"],
+        scope=StatementScope.CONSOLIDATED,
+        statement_id="balance_sheet:consolidated:10",
+    )
+    continued = _make_table(
+        ref="p11-t1",
+        page_number=11,
+        statement_type=StatementType.BALANCE_SHEET,
+        raw_rows=[
+            ["Particulars", "FY2025", "FY2024"],
+            ["Total liabilities", "60", "50"],
+        ],
+        context="",
+        method=ExtractionMethod.PDF_TEXT,
+        confidence=None,
+        previous=previous,
+        scope=StatementScope.CONSOLIDATED,
+        statement_id="balance_sheet:consolidated:10",
+        printed_page_number=None,
+    )
+    assert continued is not None
+    assert continued.continued_from == previous.table_ref
+    assert continued.rows == [["Total liabilities", "60", "50"]]
+
+
+def test_cleaning_handles_negative_formats_periods_currency_and_missing_values() -> (
+    None
+):
     table = FinancialTable(
         table_ref="p2-t1",
         page_number=2,
@@ -143,16 +359,38 @@ def test_cleaning_handles_negative_formats_periods_currency_and_missing_values()
         context="USD in thousands",
     )
     values, _warnings = normalize_financial_tables([table])
-    revenue = next(value for value in values if value.metric_label == "Revenue" and value.reporting_period == "2025")
-    expense = next(value for value in values if value.metric_label == "Operating expenses" and value.reporting_period == "2025")
-    missing = next(value for value in values if value.metric_label == "Operating expenses" and value.reporting_period == "2024")
-    invalid = next(value for value in values if value.metric_label == "Net profit" and value.reporting_period == "2024")
+    revenue = next(
+        value
+        for value in values
+        if value.metric_label == "Revenue" and value.reporting_period == "2025"
+    )
+    expense = next(
+        value
+        for value in values
+        if value.metric_label == "Operating expenses"
+        and value.reporting_period == "2025"
+    )
+    missing = next(
+        value
+        for value in values
+        if value.metric_label == "Operating expenses"
+        and value.reporting_period == "2024"
+    )
+    invalid = next(
+        value
+        for value in values
+        if value.metric_label == "Net profit" and value.reporting_period == "2024"
+    )
     assert revenue.value == Decimal(1200)
     assert (revenue.currency, revenue.unit_scale) == ("USD", "thousand")
     assert expense.value == Decimal(-600)
     assert expense.validation_status is ValidationStatus.WARNING
-    assert missing.value is None and missing.validation_status is ValidationStatus.MISSING
-    assert invalid.value is None and invalid.validation_status is ValidationStatus.INVALID
+    assert (
+        missing.value is None and missing.validation_status is ValidationStatus.MISSING
+    )
+    assert (
+        invalid.value is None and invalid.validation_status is ValidationStatus.INVALID
+    )
     assert parse_reporting_period("Year ended 31 March 2025") == "2025"
     assert parse_reporting_period("Q1 2025") == "Q1-2025"
 
@@ -170,6 +408,23 @@ def test_currency_symbols_are_not_guessed_when_ambiguous() -> None:
     assert values[0].currency is None
     assert values[0].currency_symbol == "$"
     assert "ambiguous_currency_symbol" in values[0].warnings
+
+
+def test_mixed_currencies_and_scales_are_left_unassigned() -> None:
+    table = FinancialTable(
+        table_ref="p1-t1",
+        page_number=1,
+        statement_type=StatementType.INCOME_STATEMENT,
+        headers=["Particulars", "FY2025"],
+        rows=[["Revenue", "1,000"]],
+        context="USD and INR in millions and crores",
+    )
+    values, _warnings = normalize_financial_tables([table])
+    assert values[0].currency is None
+    assert values[0].unit_scale is None
+    assert "multiple_currencies_detected" in values[0].warnings
+    assert "unit_scale_not_identified" in values[0].warnings
+    assert values[0].validation_status is ValidationStatus.WARNING
 
 
 def test_normalizes_european_decimal_comma_without_losing_currency_or_scale() -> None:
@@ -258,6 +513,43 @@ def test_validation_flags_duplicates_and_balance_sheet_mismatch() -> None:
     assert any("duplicate_metric_period" in item.warnings for item in values)
 
 
+def test_validation_reconciles_values_across_tables_and_includes_sources() -> None:
+    values = []
+    for metric, amount, page, table_ref in (
+        ("total_assets", "1000", 10, "p10-t1"),
+        ("total_liabilities", "600", 11, "p11-t1"),
+        ("total_equity", "350", 12, "p12-t1"),
+    ):
+        values.append(
+            FinancialValue(
+                statement_type=StatementType.BALANCE_SHEET,
+                metric_label=metric.replace("_", " "),
+                normalized_metric_id=metric,
+                value=Decimal(amount),
+                reporting_period="2025",
+                period_label="FY2025",
+                currency="INR",
+                currency_symbol="₹",
+                unit_scale="crore",
+                source_page=page,
+                source_table_ref=table_ref,
+                extraction_method=ExtractionMethod.PDF_TEXT,
+                statement_id="balance_sheet:standalone:10",
+                scope=StatementScope.STANDALONE,
+            )
+        )
+    warnings = validate_financial_values(values, [])
+    mismatch = next(
+        item for item in warnings if item.code == "balance_sheet_equation_mismatch"
+    )
+    assert len(mismatch.source_references) == 3
+    assert {item["table_ref"] for item in mismatch.source_references} == {
+        "p10-t1",
+        "p11-t1",
+        "p12-t1",
+    }
+
+
 def test_ocr_fallback_only_runs_for_low_text_image_pages_and_keeps_provenance() -> None:
     payload = mixed_text_and_scan_pdf()
     calls: list[int] = []
@@ -279,8 +571,14 @@ def test_ocr_fallback_only_runs_for_low_text_image_pages_and_keeps_provenance() 
     result = process_pdf(payload, ocr_runner=fake_ocr)
     assert calls == [2]
     assert result.page_texts[1].ocr_text.startswith("Statement of Profit")
-    assert any(table.extraction_method is ExtractionMethod.OCR for table in result.tables)
-    ocr_values = [value for value in result.values if value.extraction_method is ExtractionMethod.OCR]
+    assert any(
+        table.extraction_method is ExtractionMethod.OCR for table in result.tables
+    )
+    ocr_values = [
+        value
+        for value in result.values
+        if value.extraction_method is ExtractionMethod.OCR
+    ]
     assert ocr_values and all(value.confidence == 87.0 for value in ocr_values)
     assert "Annual report narrative" not in str(result.to_dict())
 
@@ -313,7 +611,10 @@ def test_ocr_failure_becomes_a_safe_warning_without_leaking_error_text() -> None
     assert "sensitive low-level failure" not in str(result.to_dict())
 
 
-@pytest.mark.skipif(not _tesseract_available(), reason="Tesseract executable is not installed or configured")
+@pytest.mark.skipif(
+    not _tesseract_available(),
+    reason="Tesseract executable is not installed or configured",
+)
 def test_real_tesseract_ocr_reads_a_scanned_page() -> None:
     result = process_pdf(scanned_report_pdf())
     assert result.page_texts[0].ocr_attempted
@@ -416,7 +717,9 @@ def test_process_report_requires_owner_identity(db_session) -> None:
     assert storage_client.paths == []
 
 
-def test_local_cli_prints_structured_json_without_raw_page_text(tmp_path, monkeypatch, capsys) -> None:
+def test_local_cli_prints_structured_json_without_raw_page_text(
+    tmp_path, monkeypatch, capsys
+) -> None:
     pdf_path = tmp_path / "synthetic-annual-report.pdf"
     pdf_path.write_bytes(financial_report_pdf())
     monkeypatch.setattr(sys, "argv", ["pdf-processing", str(pdf_path)])

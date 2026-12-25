@@ -27,6 +27,12 @@ from app.database import Base
 
 if TYPE_CHECKING:
     from app.modules.auth.models import Profile
+    from app.modules.financial_analysis.models import (
+        ExtractedFinancial,
+        FinancialHealthScore,
+        FinancialRatio,
+        RiskFlag,
+    )
 
 
 class ReportStatus(str, enum.Enum):
@@ -142,6 +148,28 @@ class Report(Base):
 
     owner: Mapped[Profile] = relationship(back_populates="reports")
     processing_jobs: Mapped[list[ProcessingJob]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    # Phase 7 — financial analysis results (cascade delete with report)
+    extracted_financials: Mapped[list[ExtractedFinancial]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    financial_ratios: Mapped[list[FinancialRatio]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    health_score: Mapped[FinancialHealthScore | None] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
+    risk_flags: Mapped[list[RiskFlag]] = relationship(
         back_populates="report",
         cascade="all, delete-orphan",
         passive_deletes=True,

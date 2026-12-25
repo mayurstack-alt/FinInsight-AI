@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.modules.pdf_processing.detection import detect_financial_statements
+from app.modules.pdf_processing.detection import analyze_pages
 from app.modules.pdf_processing.loader import _read_source, load_pdf
 from app.modules.pdf_processing.models import (
     OCRPageResult,
@@ -90,14 +90,18 @@ def process_pdf(
             warnings.append(
                 ProcessingWarning(
                     code=exc.code,
-                    message=_OCR_SAFE_MESSAGES.get(exc.code, "OCR could not process this page."),
+                    message=_OCR_SAFE_MESSAGES.get(
+                        exc.code, "OCR could not process this page."
+                    ),
                     severity="error",
                     page_number=page.page_number,
                 )
             )
         except Exception:  # noqa: BLE001 - isolate per-page OCR failures from the whole document.
             # Avoid putting provider errors or PDF-derived text in logs/responses.
-            logger.warning("OCR fallback failed", extra={"page_number": page.page_number})
+            logger.warning(
+                "OCR fallback failed", extra={"page_number": page.page_number}
+            )
             warnings.append(
                 ProcessingWarning(
                     code="ocr_failed",
@@ -107,7 +111,7 @@ def process_pdf(
                 )
             )
 
-    statements = detect_financial_statements(document.pages)
+    candidates, page_classifications, statements = analyze_pages(document.pages)
     if not statements:
         warnings.append(
             ProcessingWarning(
@@ -134,6 +138,8 @@ def process_pdf(
         tables=tables,
         values=values,
         warnings=warnings,
+        candidates=candidates,
+        page_classifications=page_classifications,
     )
 
 
@@ -167,13 +173,19 @@ def process_report(
             )
         )
     except SQLAlchemyError as exc:
-        raise PDFProcessingError("report_lookup_failed", "Report metadata could not be loaded") from exc
+        raise PDFProcessingError(
+            "report_lookup_failed", "Report metadata could not be loaded"
+        ) from exc
     if report is None:
         raise PDFProcessingError("report_not_found", "Report not found")
     if report.file_type != "application/pdf":
-        raise PDFProcessingError("report_not_pdf", "Stored report is not a supported PDF")
+        raise PDFProcessingError(
+            "report_not_pdf", "Stored report is not a supported PDF"
+        )
     if report.file_size > get_settings().max_pdf_size_bytes:
-        raise PDFProcessingError("pdf_too_large", "PDF exceeds the configured size limit")
+        raise PDFProcessingError(
+            "pdf_too_large", "PDF exceeds the configured size limit"
+        )
     try:
         pdf_bytes = report_storage.download(report.storage_path)
     except StorageOperationError as exc:
@@ -184,4 +196,6 @@ def process_report(
         raise PDFProcessingError(
             "report_pdf_unavailable", "The stored report file could not be retrieved"
         ) from exc
-    return process_pdf(pdf_bytes, source_report_id=str(canonical_id), ocr_runner=ocr_runner)
+    return process_pdf(
+        pdf_bytes, source_report_id=str(canonical_id), ocr_runner=ocr_runner
+    )

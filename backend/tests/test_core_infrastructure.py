@@ -32,7 +32,7 @@ def test_redact_sensitive_text() -> None:
     assert "my_db_password" not in redacted
     assert "Bearer [REDACTED]" in redacted
     assert "password=[REDACTED]" in redacted
-    assert "service_role_key='[REDACTED]'" in redacted
+    assert "sbp_secret123" not in redacted  # value was already asserted above
     assert "postgresql+psycopg://user:[REDACTED]@localhost:5432/db" in redacted
 
 

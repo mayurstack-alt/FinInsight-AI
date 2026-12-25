@@ -77,7 +77,7 @@ The PDF extraction pipeline is reusable independently of FastAPI and is designed
 - **Auth and profiles:** Supabase Auth manages identity; the `profiles` table stores application-specific profile fields keyed by the Supabase user UUID.
 - **Reports and storage:** `reports` stores PDF metadata and status. PDF bytes live in the private `annual-reports` Supabase Storage bucket.
 - **Database:** `processing_jobs` records processing attempts; Alembic manages application schema changes.
-- **PDF processing:** PyMuPDF loads and extracts page text, statement detection selects likely financial pages, pdfplumber extracts tables, Pandas-based normalization structures values, and pytesseract invokes Tesseract for selected scanned pages.
+- **PDF processing:** PyMuPDF extracts page text and layout blocks; candidate discovery and contextual classification distinguish statement pages from sections such as contents, auditor reports, and notes. Evidence-based grouping identifies likely multi-page statements and standalone/consolidated scope. pdfplumber extracts tables, Pandas-based normalization structures values, validation emits source-linked warnings, and pytesseract invokes Tesseract for selected scanned pages. The current rules remain heuristic and require real-report evaluation for accuracy claims.
 - **Worker infrastructure:** Docker Compose defines the API, Redis, and a Celery worker. Report-processing tasks are not yet dispatched.
 - **Financial analysis:** Planned deterministic calculations, ratios, risk rules, and health scoring.
 - **Narrative retrieval and Copilot:** Planned report chunking, authorized retrieval with LangChain and Pinecone, and grounded responses from a provider that will be selected later.
@@ -133,7 +133,7 @@ docker compose up redis -d
 uvicorn app.main:app --reload
 ```
 
-The API health endpoint is `http://localhost:8000/api/v1/health`. The local API requires both Redis and a reachable PostgreSQL database at startup: Redis initializes distributed rate limiting, and the startup check verifies the database connection. Set `DATABASE_URL` to a development Supabase PostgreSQL connection string before starting the API. The health endpoint reports process liveness; it is not a separate readiness probe.
+The Redis service publishes port 6379 on the local loopback interface for a host-run API. The API health endpoint is `http://localhost:8000/api/v1/health`. The local API requires both Redis and a reachable PostgreSQL database at startup: Redis initializes distributed rate limiting, and the startup check verifies the database connection. Set `DATABASE_URL` to a development Supabase PostgreSQL connection string before starting the API. The health endpoint reports process liveness; it is not a separate readiness probe.
 
 ### Frontend
 

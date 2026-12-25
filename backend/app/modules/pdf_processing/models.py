@@ -12,6 +12,24 @@ class StatementType(StrEnum):
     INCOME_STATEMENT = "income_statement"
     BALANCE_SHEET = "balance_sheet"
     CASH_FLOW_STATEMENT = "cash_flow_statement"
+    CHANGES_IN_EQUITY = "changes_in_equity"
+
+
+class StatementScope(StrEnum):
+    STANDALONE = "standalone"
+    CONSOLIDATED = "consolidated"
+    UNKNOWN = "unknown"
+
+
+class PageType(StrEnum):
+    TABLE_OF_CONTENTS = "table_of_contents"
+    AUDITOR_REPORT = "independent_auditor_report"
+    CONSOLIDATED_FINANCIAL_STATEMENTS = "consolidated_financial_statements"
+    STANDALONE_FINANCIAL_STATEMENTS = "standalone_financial_statements"
+    NOTES = "notes_to_financial_statements"
+    MANAGEMENT_DISCUSSION = "management_discussion_and_analysis"
+    FINANCIAL_STATEMENT = "financial_statement"
+    OTHER = "other"
 
 
 class ExtractionMethod(StrEnum):
@@ -27,6 +45,13 @@ class ValidationStatus(StrEnum):
 
 
 @dataclass
+class TextBlock:
+    text: str
+    bbox: tuple[float, float, float, float]
+    block_type: str = "text"
+
+
+@dataclass
 class PageText:
     page_number: int
     text: str
@@ -36,6 +61,11 @@ class PageText:
     ocr_text: str | None = None
     ocr_confidence: float | None = None
     ocr_attempted: bool = False
+    printed_page_number: str | None = None
+    blocks: list[TextBlock] = field(default_factory=list)
+    page_width: float | None = None
+    page_height: float | None = None
+    layout_signals: list[str] = field(default_factory=list)
 
     @property
     def analysis_text(self) -> str:
@@ -65,6 +95,25 @@ class OCRPageResult:
 
 
 @dataclass
+class CandidatePage:
+    page_number: int
+    score: float
+    possible_statement_types: list[StatementType] = field(default_factory=list)
+    evidence: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PageClassification:
+    page_number: int
+    page_type: PageType
+    statement_type: StatementType | None = None
+    scope: StatementScope = StatementScope.UNKNOWN
+    confidence: float = 0.0
+    evidence: list[str] = field(default_factory=list)
+    is_candidate: bool = False
+
+
+@dataclass
 class StatementDetection:
     statement_type: StatementType
     page_numbers: list[int]
@@ -72,6 +121,9 @@ class StatementDetection:
     end_page: int
     confidence: float
     evidence: list[str] = field(default_factory=list)
+    scope: StatementScope = StatementScope.UNKNOWN
+    statement_id: str | None = None
+    complete: bool = True
 
 
 @dataclass
@@ -86,6 +138,10 @@ class FinancialTable:
     confidence: float | None = None
     continued_from: str | None = None
     warnings: list[str] = field(default_factory=list)
+    scope: StatementScope = StatementScope.UNKNOWN
+    statement_id: str | None = None
+    printed_page_number: str | None = None
+    column_periods: list[str | None] = field(default_factory=list)
 
 
 @dataclass
@@ -106,10 +162,15 @@ class FinancialValue:
     confidence: float | None = None
     unit: str | None = None
     warnings: list[str] = field(default_factory=list)
+    scope: StatementScope = StatementScope.UNKNOWN
+    statement_id: str | None = None
+    printed_page_number: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "statement_type": self.statement_type.value,
+            "scope": self.scope.value,
+            "statement_id": self.statement_id,
             "metric_label": self.metric_label,
             "normalized_metric_id": self.normalized_metric_id,
             "value": format(self.value, "f") if self.value is not None else None,
@@ -120,6 +181,7 @@ class FinancialValue:
             "unit_scale": self.unit_scale,
             "unit": self.unit,
             "source_page": self.source_page,
+            "printed_page_number": self.printed_page_number,
             "source_table_ref": self.source_table_ref,
             "extraction_method": self.extraction_method.value,
             "validation_status": self.validation_status.value,
@@ -135,6 +197,7 @@ class ProcessingWarning:
     severity: str = "warning"
     page_number: int | None = None
     table_ref: str | None = None
+    source_references: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,6 +206,7 @@ class ProcessingWarning:
             "severity": self.severity,
             "page_number": self.page_number,
             "table_ref": self.table_ref,
+            "source_references": list(self.source_references),
         }
 
 
@@ -155,6 +219,8 @@ class PDFProcessingResult:
     tables: list[FinancialTable]
     values: list[FinancialValue]
     warnings: list[ProcessingWarning] = field(default_factory=list)
+    candidates: list[CandidatePage] = field(default_factory=list)
+    page_classifications: list[PageClassification] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -162,10 +228,16 @@ class PDFProcessingResult:
             return "partial"
         if not self.values:
             return "no_financial_values"
+        if any(
+            value.validation_status
+            in {ValidationStatus.WARNING, ValidationStatus.INVALID}
+            for value in self.values
+        ):
+            return "partial"
         return "completed"
 
     def to_dict(self) -> dict[str, Any]:
-        """Return safe structured output; raw page text stays in the in-memory object."""
+        """Return structured output; raw page text remains in the in-memory object."""
         return {
             "source_report_id": self.source_report_id,
             "status": self.status,
@@ -173,20 +245,49 @@ class PDFProcessingResult:
             "pages": [
                 {
                     "page_number": page.page_number,
+                    "printed_page_number": page.printed_page_number,
                     "character_count": page.character_count,
                     "has_images": page.has_images,
                     "insufficient_text": page.insufficient_text,
                     "ocr_attempted": page.ocr_attempted,
                     "ocr_confidence": page.ocr_confidence,
+                    "layout_signals": list(page.layout_signals),
                 }
                 for page in self.page_texts
             ],
+            "candidates": [
+                {
+                    "page_number": item.page_number,
+                    "score": item.score,
+                    "possible_statement_types": [
+                        kind.value for kind in item.possible_statement_types
+                    ],
+                    "evidence": list(item.evidence),
+                }
+                for item in self.candidates
+            ],
+            "page_classifications": [
+                {
+                    "page_number": item.page_number,
+                    "page_type": item.page_type.value,
+                    "statement_type": item.statement_type.value
+                    if item.statement_type
+                    else None,
+                    "scope": item.scope.value,
+                    "confidence": item.confidence,
+                    "evidence": list(item.evidence),
+                }
+                for item in self.page_classifications
+            ],
             "statements": [
                 {
+                    "statement_id": item.statement_id,
                     "statement_type": item.statement_type.value,
+                    "scope": item.scope.value,
                     "page_numbers": list(item.page_numbers),
                     "start_page": item.start_page,
                     "end_page": item.end_page,
+                    "complete": item.complete,
                     "confidence": item.confidence,
                     "evidence": list(item.evidence),
                 }

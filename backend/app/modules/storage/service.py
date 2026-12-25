@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
-from typing import BinaryIO
 
 from storage3.exceptions import StorageApiError
 from storage3.utils import StorageException
@@ -117,11 +116,11 @@ class ReportStorage:
     def client(self) -> Client:
         return self._client or _get_client()
 
-    def upload(self, path: str, stream: BinaryIO) -> None:
+    def upload(self, path: str, pdf_bytes: bytes) -> None:
         try:
             _bucket(self.client).upload(
                 path,
-                stream,
+                pdf_bytes,
                 file_options={"content-type": "application/pdf", "upsert": "false"},
             )
         except StorageOperationError:

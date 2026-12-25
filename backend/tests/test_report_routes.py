@@ -8,9 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, get_db
 from app.api.routes import reports
+from app.core.rate_limit import (
+    limit_by_authenticated_user,
+    limit_by_ip,
+    limit_sensitive_action_by_authenticated_user,
+)
 from app.database import supabase_auth_users
 from app.main import app
-from app.modules.auth.models import Profile
 from app.modules.auth.service import AuthenticatedUser
 from app.modules.reports import service as report_service
 from app.modules.reports.models import Report, ReportStatus
@@ -21,7 +25,8 @@ class FakeRouteStorage:
     def __init__(self) -> None:
         self.objects: set[str] = set()
 
-    def upload(self, path: str, stream) -> None:
+    def upload(self, path: str, pdf_bytes: bytes) -> None:
+        assert pdf_bytes.startswith(b"%PDF-")
         self.objects.add(path)
 
     def delete(self, path: str) -> None:
@@ -57,6 +62,7 @@ def test_create_and_get_and_delete_report_http_flow(
 ) -> None:
     from sqlalchemy import create_engine, event
     from sqlalchemy.pool import StaticPool
+
     from app.database import Base
 
     test_engine = create_engine(
@@ -90,6 +96,11 @@ def test_create_and_get_and_delete_report_http_flow(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: test_user
+    # This HTTP-flow test covers report behavior; rate-limiter behavior is
+    # tested separately and does not require Redis in this isolated test.
+    app.dependency_overrides[limit_by_ip] = lambda: None
+    app.dependency_overrides[limit_by_authenticated_user] = lambda: None
+    app.dependency_overrides[limit_sensitive_action_by_authenticated_user] = lambda: None
     client = TestClient(app)
 
     try:

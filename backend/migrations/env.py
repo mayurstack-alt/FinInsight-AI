@@ -8,6 +8,9 @@ from sqlalchemy import engine_from_config, pool
 from app.config import settings
 from app.database import Base
 from app.modules.auth import models as auth_models  # noqa: F401
+from app.modules.financial_analysis import (  # noqa: F401
+    models as financial_analysis_models,
+)
 from app.modules.reports import models as report_models  # noqa: F401
 
 # Import future ORM modules here so their models register on Base.metadata.

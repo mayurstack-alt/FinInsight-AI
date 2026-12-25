@@ -29,15 +29,13 @@ def storage_client(*, is_public: bool = False):
 def test_private_bucket_upload_uses_pdf_type_and_never_upserts() -> None:
     client, bucket = storage_client()
     adapter = ReportStorage(client)
-    from io import BytesIO
-
-    stream = BytesIO(b"%PDF-test")
-    adapter.upload("user/report/annual.pdf", stream)
+    pdf_bytes = b"%PDF-test"
+    adapter.upload("user/report/annual.pdf", pdf_bytes)
     client.storage.get_bucket.assert_called_once_with(BUCKET_NAME)
     client.storage.from_.assert_called_once_with(BUCKET_NAME)
     bucket.upload.assert_called_once_with(
         "user/report/annual.pdf",
-        stream,
+        pdf_bytes,
         file_options={"content-type": "application/pdf", "upsert": "false"},
     )
 

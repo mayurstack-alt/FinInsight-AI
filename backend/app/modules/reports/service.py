@@ -106,9 +106,17 @@ def create_report(
     user_id = _user_uuid(user)
     report_id = uuid4()
     object_path = f"{user_id}/{report_id}/{validated.filename}"
+    try:
+        upload.file.seek(0)
+        pdf_bytes = upload.file.read(validated.size + 1)
+    except (OSError, ValueError) as exc:
+        raise ApplicationError(422, "invalid_pdf", "The uploaded file could not be read") from exc
+    if not isinstance(pdf_bytes, bytes) or len(pdf_bytes) != validated.size:
+        raise ApplicationError(422, "invalid_pdf", "The uploaded file could not be read")
+
     uploaded = False
     try:
-        report_storage.upload(object_path, upload.file)
+        report_storage.upload(object_path, pdf_bytes)
         uploaded = True
         if db.get(Profile, user_id) is None:
             db.add(Profile(id=user_id))
