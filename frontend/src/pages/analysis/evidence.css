@@ -1,0 +1,259 @@
+.analysis .source-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--berry);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 0;
+  margin-top: 3px;
+}
+.analysis .source-link:hover,
+.evidence a {
+  text-decoration: underline;
+}
+.analysis .source-link svg {
+  padding: 0;
+  width: 14px;
+  height: 14px;
+  background: none;
+  border-radius: 0;
+}
+.sheet .source-link,
+.kpi b .source-link {
+  margin-left: auto;
+}
+.analysis .kpi > strong + .source-link {
+  margin-top: -9px;
+}
+.risk-counts,
+.figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.risk-counts article {
+  padding: 20px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+  color: var(--dim);
+  font-weight: 600;
+}
+.risk-counts strong {
+  grid-column: 1/-1;
+  font-size: 30px;
+  color: var(--ink);
+}
+.risk-counts b {
+  grid-column: 1/-1;
+}
+.risk-counts svg {
+  grid-column: 2;
+  grid-row: 1;
+}
+[data-state='detected'],
+[data-level='High'] {
+  --tone: var(--high-risk);
+  --tint: #fff0f0;
+}
+[data-state='not_detected'],
+[data-level='Low'] {
+  --tone: var(--strong);
+  --tint: #e4f6ee;
+}
+[data-state='not_assessed'],
+[data-level='Medium'] {
+  --tone: var(--watch);
+  --tint: #fff3db;
+}
+.risk-counts svg,
+.risk-counts [data-level],
+.analysis .risk summary svg:first-child {
+  color: var(--tone);
+  margin: 0;
+  transform: none;
+}
+.analysis .risk {
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+}
+.analysis .risk summary {
+  display: flex;
+  align-items: center;
+  padding: 20px;
+  gap: 14px;
+  color: var(--ink);
+  font-size: 16px;
+}
+.risk summary span {
+  flex: 1;
+}
+.risk summary b {
+  font-weight: 600;
+  font-size: 12px;
+  border-radius: 16px;
+  padding: 5px 12px;
+  color: var(--tone);
+  background: var(--tint);
+}
+.analysis .risk summary svg:last-child {
+  margin: 0;
+  color: var(--berry);
+}
+.analysis .risk[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.risk[open] summary {
+  border-bottom: 1px solid var(--border);
+}
+.assessment {
+  padding: 20px 24px;
+  animation: enter 0.2s ease-out;
+}
+.risk-meta,
+.figures h4 {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--berry);
+}
+.figures {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 18px 0 10px;
+}
+.figures > div,
+.source-value {
+  background: #faf5f3;
+  border-radius: 12px;
+  padding: 16px;
+}
+.figures dl > div,
+.source-record dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 9px;
+}
+.figures dd,
+.source-record dd {
+  text-align: right;
+  font-weight: 600;
+}
+.analysis .caution,
+.evidence .caution {
+  border-left: 3px solid #bd794b;
+  background: #fff7eb;
+  color: #6a3c1f;
+  padding: 12px 16px;
+  font-size: 14px;
+  margin-top: 12px;
+}
+.caution ul {
+  margin: 6px 0 0 16px;
+  list-style: disc;
+}
+.modal.evidence {
+  inset: 0 0 0 auto;
+  transform: none;
+  width: min(530px, 100%);
+  max-height: 100dvh;
+  border-radius: 0;
+  background: var(--cream);
+  padding: 34px 24px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  animation: slideEvidence 0.2s ease-out;
+}
+@keyframes slideEvidence {
+  from {
+    transform: translateX(36px);
+    opacity: 0.5;
+  }
+}
+.evidence h2 {
+  padding-right: 28px;
+}
+.evidence .source-value {
+  background: var(--plum);
+  color: white;
+}
+.evidence .source-value strong {
+  font-size: 22px;
+  color: var(--gold);
+}
+.evidence .source-value p {
+  margin-top: 6px;
+}
+.source-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 18px 0;
+}
+.source-record {
+  border-radius: 14px;
+  background: white;
+  border: 1px solid #eadfe0;
+  padding: 18px;
+  margin: 14px 0;
+}
+.source-record h3 {
+  font-size: 16px;
+  font-weight: 650;
+}
+.source-record p,
+.source-record dt {
+  color: #705e66;
+}
+.source-record dt {
+  flex-shrink: 0;
+}
+.source-record dl {
+  border-top: 1px solid #eadfe0;
+  margin-top: 12px;
+}
+.evidence a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #76374e;
+}
+@container (max-width:940px) {
+  .analysis [role='tablist'] {
+    gap: 9px;
+    flex-wrap: wrap;
+  }
+  .risk-counts {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@container (max-width:700px) {
+  .analysis [role='tablist'] {
+    gap: 0;
+  }
+  .figures {
+    grid-template-columns: 1fr;
+  }
+  .analysis .risk summary {
+    padding: 14px;
+    gap: 6px;
+    font-size: 14px;
+  }
+  .risk summary b {
+    padding: 4px 7px;
+  }
+  .risk-counts {
+    gap: 10px;
+  }
+  .risk-counts article {
+    padding: 12px;
+    font-size: 13px;
+  }
+  .assessment {
+    padding: 14px;
+  }
+}

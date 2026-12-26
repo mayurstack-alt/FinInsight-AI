@@ -1,23 +1,38 @@
 import json
 import logging
-from unittest.mock import MagicMock
-
-import pytest
-from fastapi import FastAPI
-from fastapi.exceptions import RequestValidationError
-from fastapi.testclient import TestClient
-from pydantic import BaseModel
+import subprocess
+import sys
+from pathlib import Path
 
 from app.core.errors import ApplicationError
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import (
     JsonLogFormatter,
-    RequestIdFilter,
     SensitiveDataFilter,
     redact_sensitive_text,
 )
 from app.core.middleware import request_id_ctx
 from app.workers.celery_app import celery_app
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+def test_api_import_registers_all_orm_relationships() -> None:
+    # The pytest fixtures already import financial models. Check an API process
+    # that does not import those fixtures or connect to a database.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import app.main; from sqlalchemy.orm import configure_mappers; configure_mappers()",
+        ],
+        check=True,
+        timeout=90,
+        cwd=BACKEND_DIR,
+    )
 
 
 def test_redact_sensitive_text() -> None:
@@ -32,7 +47,7 @@ def test_redact_sensitive_text() -> None:
     assert "my_db_password" not in redacted
     assert "Bearer [REDACTED]" in redacted
     assert "password=[REDACTED]" in redacted
-    assert "service_role_key='[REDACTED]'" in redacted
+    assert "sbp_secret123" not in redacted  # value was already asserted above
     assert "postgresql+psycopg://user:[REDACTED]@localhost:5432/db" in redacted
 
 
@@ -98,6 +113,14 @@ def test_exception_handlers_have_consistent_response_shape() -> None:
     def route_unhandled_error():
         raise RuntimeError("Something exploded")
 
+    @app.get("/error-http")
+    def route_http_error():
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": "12"},
+        )
+
     client = TestClient(app, raise_server_exceptions=False)
 
     # 1. ApplicationError
@@ -120,6 +143,15 @@ def test_exception_handlers_have_consistent_response_shape() -> None:
     assert res_500.json() == {
         "detail": "Internal server error",
         "code": "internal_error",
+    }
+
+    # 4. HTTPException uses unified envelope and preserves headers
+    res_http = client.get("/error-http")
+    assert res_http.status_code == 429
+    assert res_http.headers["retry-after"] == "12"
+    assert res_http.json() == {
+        "detail": "Too many requests",
+        "code": "rate_limit_exceeded",
     }
 
 

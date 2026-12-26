@@ -37,3 +37,6 @@ Thumbs.db
 *.tmp
 tmp/
 temp/
+
+Assets/
+stopping.js

@@ -1,29 +1,26 @@
-fastapi
-uvicorn[standard]
-pydantic
-pydantic-settings
-python-dotenv
-python-multipart
-httpx
-sqlalchemy>=2.0,<2.1
-alembic
-psycopg[binary]
-supabase
-PyJWT[crypto]
+# Runtime dependencies pinned to versions verified compatible with Python 3.14.
+# Dev/lint tools live in requirements-dev.txt.
+# Deferred Phase 9 RAG/Pinecone dependencies live in requirements-rag.txt.
+fastapi==0.141.1
+uvicorn[standard]==0.52.3
+pydantic==2.13.4
+pydantic-settings==2.15.0
+python-dotenv==1.2.2
+python-multipart==0.0.32
+httpx==0.28.1
+sqlalchemy==2.0.52
+alembic==1.20.1
+psycopg[binary]==3.3.6
+supabase==2.31.0
+PyJWT[crypto]==2.13.0
 # 0.1.6 uses Redis; 0.2.0 switched to pyrate-limiter without shared Redis storage.
 fastapi-limiter==0.1.6
-celery[redis]
-redis
-pymupdf
-pdfplumber
-pytesseract
-pillow
-pandas
-numpy
-langchain
-langchain-community
-langchain-text-splitters
-langchain-pinecone>=0.2.13
-pytest
-ruff
-python-json-logger>=3.3,<5
+celery[redis]==5.6.3
+redis==6.4.0
+pymupdf==2.0
+pdfplumber==0.11.10
+pytesseract==0.3.13
+pillow==12.2.0
+pandas==3.0.2
+numpy==2.4.4
+python-json-logger==4.2.0

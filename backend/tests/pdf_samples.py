@@ -111,3 +111,38 @@ def mixed_text_and_scan_pdf() -> bytes:
     result = report.tobytes()
     report.close()
     return result
+
+
+def scanned_balance_sheet_pdf(
+    *, native_heading: bool = False, poor_quality: bool = False, unreconciled: bool = False
+) -> bytes:
+    from PIL import ImageFilter
+
+    image = Image.new("L", (1600, 2000), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=44)
+    draw.text((90, 130), "Standalone Balance Sheet", fill="black", font=font)
+    draw.text((90, 235), "USD in thousands", fill="black", font=font)
+    rows = [
+        ("Particulars", "FY2025", "FY2024"),
+        ("Total assets", "1,500.50" if unreconciled else "1,200.50", "1,000.25"),
+        ("Total liabilities", "1,300.75", "600.25"),
+        ("Total equity", "(100.25)", "400.00"),
+        ("Current assets", "320.50", "300.25"),
+        ("Current liabilities", "400.00", "375.00"),
+        ("Inventory", "", "0.00"),
+        ("Cash and cash equivalents", "50.00", "48.00"),
+    ]
+    for index, row in enumerate(rows):
+        for col, value in enumerate(row):
+            draw.text(((90, 1000, 1300)[col], 410 + index * 110), value, fill="black", font=font)
+    if poor_quality:
+        image = image.resize((160, 200), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(2))
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    with pymupdf.open() as document:
+        page = document.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=buffer.getvalue())
+        if native_heading:
+            page.insert_text((30, 755), "Financial statements and supplementary disclosures, annual report archive.")
+        return document.tobytes(deflate=True)

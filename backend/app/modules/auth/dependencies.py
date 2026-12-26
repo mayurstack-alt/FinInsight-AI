@@ -28,7 +28,11 @@ async def get_current_user(
     if not settings.supabase_url:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Authentication is not configured")
 
-    verifier = get_token_verifier(settings.supabase_url, settings.supabase_publishable_key)
+    verifier = get_token_verifier(
+        settings.supabase_url,
+        settings.supabase_publishable_key,
+        allow_legacy_hs256=settings.allow_legacy_hs256,
+    )
     try:
         return await verifier.verify(credentials.credentials)
     except InvalidAccessToken as exc:

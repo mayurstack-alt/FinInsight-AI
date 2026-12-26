@@ -1,0 +1,574 @@
+.workspace {
+  --border: #eadfe0;
+  --dim: #705e66;
+  --berry: #76374e;
+  --soft: #faf5f3;
+}
+.workspace aside {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+}
+.workspace header {
+  height: 74px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 4%;
+  font-size: 15px;
+}
+.report-area {
+  max-width: 1500px;
+  margin: auto;
+  padding: 42px 4%;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  animation: enter 0.35s ease-out;
+}
+.report-area h1 {
+  font-size: clamp(28px, 2.5vw, 40px);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+}
+.report-area h2 {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+.report-area p,
+.muted,
+.report-area small,
+.report-area .form-end span {
+  color: var(--dim);
+}
+.report-area p {
+  margin-top: 9px;
+  font-size: 15px;
+}
+.report-area small {
+  display: block;
+  font-size: 12px;
+  margin-top: 5px;
+}
+.page-title,
+.table-title,
+.filters,
+.filters label,
+.form-end,
+.buttons,
+.pager,
+.back,
+.table-title a,
+.report-area td a,
+.numbers article > div,
+.report-area .form-end span,
+.drop button,
+.detail [role='status'] p,
+.notice,
+.problem,
+.primary,
+.secondary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.page-title,
+.table-title,
+.filters,
+.form-end {
+  justify-content: space-between;
+}
+.page-title {
+  margin-bottom: 32px;
+  gap: 20px;
+}
+.primary,
+.secondary {
+  background: var(--plum);
+  color: white;
+  min-height: 44px;
+  padding: 10px 19px;
+  border-radius: 12px;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.primary:hover {
+  background: var(--berry, #76374e);
+}
+.primary svg {
+  color: var(--gold);
+}
+.report-area svg,
+.actions-list svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.secondary {
+  background: white;
+  color: var(--plum);
+  border: 1px solid #cdbbc0;
+}
+.secondary:hover,
+.more:hover,
+.pager button:hover {
+  background: var(--cream);
+}
+.report-area :disabled,
+.destroy:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.paper {
+  background: white;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 14px #44223004;
+  overflow: hidden;
+}
+.numbers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  margin: 0 0 30px;
+}
+.numbers article {
+  padding: 22px 24px;
+  position: relative;
+  font-weight: 550;
+}
+.numbers strong {
+  display: inline-block;
+  font-size: 38px;
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+  margin-top: 18px;
+}
+.numbers small {
+  display: inline;
+  margin-left: 10px;
+}
+.numbers svg,
+.no-data svg,
+.drop > svg {
+  box-sizing: content-box;
+  background: var(--cream);
+  color: var(--berry);
+  padding: 10px;
+  border-radius: 12px;
+}
+.numbers article:first-child {
+  color: var(--cream);
+  background: var(--plum);
+  border: none;
+}
+.numbers article:first-child svg {
+  color: var(--gold);
+  background: #ffffff14;
+}
+.numbers article:first-child:after {
+  content: '';
+  position: absolute;
+  right: -75px;
+  bottom: -125px;
+  width: 185px;
+  height: 185px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px #e9ae9944,
+    0 0 0 12px var(--plum),
+    0 0 0 13px #e9ae9933,
+    0 0 0 24px var(--plum),
+    0 0 0 25px #e9ae9922;
+}
+.numbers article:nth-child(2) svg,
+.badge.completed {
+  color: var(--strong);
+  background: #e7f5ee;
+}
+.numbers article:nth-child(3) svg,
+.badge.pending,
+.badge.processing {
+  color: var(--watch);
+  background: #fff3dc;
+}
+.numbers article:last-child svg,
+.badge.failed {
+  color: var(--high-risk);
+  background: #ffebef;
+}
+.table-title,
+.filters {
+  padding: 24px;
+}
+.table-title a,
+.back,
+.report-area td a:hover {
+  color: var(--berry);
+  font-weight: 650;
+}
+.report-area table {
+  width: 100%;
+  font-size: 14px;
+  text-align: left;
+}
+.report-area tr {
+  border-top: 1px solid var(--border);
+}
+.report-area th {
+  background: var(--soft);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 14px 10px;
+}
+.report-area td {
+  padding: 18px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.report-area :is(td, th):first-child {
+  padding-left: 24px;
+  width: 30%;
+}
+.report-area :is(td, th):last-child {
+  text-align: center;
+  padding-right: 24px;
+}
+.report-area td a {
+  font-weight: 650;
+}
+.report-area td a svg {
+  background: var(--cream);
+  color: var(--berry);
+  width: 36px;
+  height: 40px;
+  padding: 8px;
+  border-radius: 9px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 40px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 650;
+  background: var(--cream);
+}
+.badge:before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 100%;
+}
+.grade {
+  display: block;
+  color: var(--unavailable);
+  font-size: 12px;
+}
+.grade[data-grade='Strong'] {
+  color: var(--strong);
+}
+.grade[data-grade='Stable'] {
+  color: var(--stable);
+}
+.grade[data-grade='Watch'] {
+  color: var(--watch);
+}
+.grade[data-grade='High Risk'],
+.danger,
+.report-area p[role='alert'] {
+  color: var(--high-risk);
+}
+.more,
+.pager button {
+  padding: 10px;
+  border-radius: 10px;
+}
+.actions-list {
+  font-size: 14px;
+  width: 210px;
+}
+.destroy,
+.destroy:hover {
+  background: var(--high-risk);
+}
+.filters label,
+.report-area select {
+  border: 1px solid #d9cdd0;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: white;
+  min-height: 46px;
+}
+.filters label {
+  width: min(350px, 60%);
+  color: var(--dim);
+}
+.filters input {
+  width: 100%;
+  min-width: 0;
+  color: var(--wine);
+}
+.filters input::placeholder {
+  color: var(--dim);
+}
+.report-area select {
+  padding-right: 26px;
+}
+.pager {
+  padding: 14px 24px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.pager span {
+  margin-right: auto;
+}
+.no-data,
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 58px 18px;
+}
+.no-data svg,
+.drop > svg {
+  width: 30px;
+  height: 30px;
+  padding: 16px;
+  margin-bottom: 18px;
+  border-radius: 18px;
+}
+.upload-page,
+.detail,
+.back {
+  max-width: 790px;
+  margin: auto;
+}
+.upload-page form,
+.detail {
+  padding: clamp(22px, 3vw, 42px);
+  margin-top: 26px;
+}
+.upload-page legend,
+.fields label {
+  font-weight: 650;
+}
+.upload-page fieldset {
+  min-width: 0;
+}
+.drop {
+  margin-top: 12px;
+  gap: 8px;
+  border: 1.5px dashed #be939f;
+  border-radius: 16px;
+  background: #fffbf9;
+  padding: 42px 16px;
+  color: var(--dim);
+}
+.drop.drag {
+  background: var(--cream);
+  border-color: var(--plum);
+}
+.drop > svg {
+  margin: 0 0 10px;
+}
+.drop strong {
+  font-size: 18px;
+  color: var(--plum);
+  max-width: 100%;
+}
+.drop button {
+  margin-top: 10px;
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  margin: 28px 0;
+}
+.fields select {
+  display: block;
+  width: 100%;
+  font-weight: 400;
+  margin-top: 9px;
+}
+.form-end {
+  border-top: 1px solid var(--border);
+  padding-top: 24px;
+  margin-top: 18px;
+}
+.upload-page progress {
+  width: 100%;
+  accent-color: var(--berry);
+}
+.detail [role='status'] {
+  margin: 30px 0;
+  border-radius: 14px;
+  padding: 24px;
+  background: var(--soft);
+}
+.detail h2 {
+  margin-top: 16px;
+}
+.buttons,
+.problem {
+  flex-wrap: wrap;
+}
+.notice,
+.problem {
+  border-radius: 12px;
+  padding: 15px 20px;
+}
+.notice {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--plum);
+  color: white;
+  z-index: 55;
+  box-shadow: 0 6px 30px #260f1933;
+  width: max-content;
+  max-width: 92vw;
+}
+.problem {
+  background: #fff0f0;
+  color: var(--high-risk);
+  margin: 16px;
+}
+.problem button {
+  text-decoration: underline;
+}
+.skeleton {
+  height: 160px;
+  margin: 18px;
+  border-radius: 16px;
+  background: repeating-linear-gradient(
+    white 0 20px,
+    #eee1df 20px 43px,
+    white 43px 54px
+  );
+  animation: pulse 1.5s infinite;
+}
+@media (max-width: 1150px) {
+  .numbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-list table,
+  .report-list tbody,
+  .report-list tr {
+    display: block;
+  }
+  .report-list thead {
+    position: absolute;
+    clip-path: inset(100%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .report-list tr {
+    position: relative;
+    padding: 14px 22px;
+  }
+  .report-list td,
+  .report-list td:first-child {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 6px 0;
+    text-align: right;
+  }
+  .report-list td:first-child {
+    padding-right: 44px;
+    text-align: left;
+    margin-bottom: 6px;
+  }
+  .report-list td:last-child {
+    position: absolute;
+    top: 19px;
+    right: 14px;
+    padding: 0;
+    width: auto;
+  }
+  .report-list td:before {
+    content: attr(data-label);
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .report-list td:first-child:before,
+  .report-list td:last-child:before {
+    display: none;
+  }
+  .grade {
+    display: inline;
+    margin-left: 6px;
+  }
+}
+@media (max-width: 900px) {
+  .page-title,
+  .form-end {
+    align-items: start;
+    flex-direction: column;
+  }
+  .fields {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 600px) {
+  .report-area {
+    padding: 28px 16px;
+  }
+  .numbers {
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+  .numbers article {
+    font-size: 13px;
+    padding: 16px 12px;
+  }
+  .numbers article > div {
+    gap: 6px;
+  }
+  .numbers svg {
+    padding: 6px;
+    width: 15px;
+    height: 15px;
+  }
+  .numbers strong {
+    font-size: 30px;
+  }
+  .numbers article:first-child:after {
+    display: none;
+  }
+  .table-title,
+  .filters {
+    padding: 18px;
+  }
+  .filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .filters label,
+  .filters select {
+    width: 100%;
+  }
+  .table-title h2 {
+    font-size: 18px;
+  }
+  .form-end button {
+    width: 100%;
+  }
+  .workspace header {
+    height: 64px;
+  }
+  .report-area tr {
+    padding: 14px 18px;
+  }
+  .detail h1 {
+    font-size: 24px;
+  }
+}

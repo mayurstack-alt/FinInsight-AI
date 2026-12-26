@@ -2,16 +2,11 @@ from io import BytesIO
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import UploadFile
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
-from starlette.datastructures import Headers
-
 from app.core.errors import ApplicationError
 from app.database import supabase_auth_users
 from app.modules.auth.models import Profile
 from app.modules.auth.service import AuthenticatedUser
-from app.modules.reports.models import Report, ReportStatus
+from app.modules.reports.models import ProcessingJobStatus, Report, ReportStatus
 from app.modules.reports.service import (
     create_report,
     delete_report,
@@ -23,7 +18,22 @@ from app.modules.reports.service import (
     update_report_status,
 )
 from app.modules.storage.service import StorageOperationError
+from app.workers.tasks import process_annual_report
+from fastapi import UploadFile
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import Headers
+
 from tests.pdf_samples import minimal_pdf
+
+
+@pytest.fixture(autouse=True)
+def broker(monkeypatch):
+    from unittest.mock import Mock
+
+    publish = Mock()
+    monkeypatch.setattr(process_annual_report, "apply_async", publish)
+    return publish
 
 
 class FakeStorage:
@@ -34,11 +44,10 @@ class FakeStorage:
         self.fail_delete_count = 0
         self.signed_url_calls: list[str] = []
 
-    def upload(self, path, stream) -> None:
+    def upload(self, path, pdf_bytes) -> None:
         if self.fail_upload:
             raise StorageOperationError("upload", 503)
-        assert stream.read(5) == b"%PDF-"
-        stream.seek(0)
+        assert pdf_bytes.startswith(b"%PDF-")
         self.objects.add(path)
 
     def delete(self, path) -> None:
@@ -82,12 +91,12 @@ def create(db_session, user, storage):
     )
 
 
-def test_create_report_persists_profile_and_uploaded_metadata(db_session) -> None:
+def test_create_report_persists_profile_and_queued_metadata(db_session) -> None:
     user = make_user(db_session)
     storage = FakeStorage()
     report = create(db_session, user, storage)
 
-    assert report.status is ReportStatus.UPLOADED
+    assert report.status is ReportStatus.PENDING
     assert report.storage_path.startswith(f"{user.id}/{report.id}/")
     assert report.storage_path in storage.objects
     assert db_session.get(Profile, uuid4()) is None
@@ -142,7 +151,7 @@ def test_status_and_authorized_download(db_session) -> None:
     storage = FakeStorage()
     report = create(db_session, user, storage)
 
-    assert get_report_status(db_session, user, report.id).status is ReportStatus.UPLOADED
+    assert get_report_status(db_session, user, report.id).status is ReportStatus.PENDING
     assert get_download_url(db_session, user, report.id, storage) == (
         "https://storage.example/signed",
         300,
@@ -223,7 +232,7 @@ def test_update_report_status(db_session) -> None:
     other = make_user(db_session)
     storage = FakeStorage()
     report = create(db_session, user, storage)
-    assert report.status is ReportStatus.UPLOADED
+    assert report.status is ReportStatus.PENDING
 
     updated = update_report_status(db_session, report.id, ReportStatus.PROCESSING)
     assert updated.status is ReportStatus.PROCESSING
@@ -249,7 +258,9 @@ def test_retry_report_transitions_failed_to_pending_and_increments_job(db_sessio
         retry_report(db_session, user, report.id)
     assert err.value.status_code == 409
 
-    # Set to FAILED
+    # Simulate a terminal failure recorded by the worker.
+    original_job = report.processing_jobs[0]
+    original_job.status = ProcessingJobStatus.FAILED
     report.status = ReportStatus.FAILED
     db_session.commit()
 
@@ -263,18 +274,20 @@ def test_retry_report_transitions_failed_to_pending_and_increments_job(db_sessio
     assert retried.status is ReportStatus.PENDING
 
     # Check that a new ProcessingJob was created with retry_count incremented
-    jobs = retried.processing_jobs
-    assert len(jobs) >= 1
-    assert jobs[-1].status.value == "queued"
+    jobs = sorted(retried.processing_jobs, key=lambda job: job.retry_count)
+    assert len(jobs) == 2
+    assert jobs[1].status is ProcessingJobStatus.QUEUED
+    assert jobs[1].retry_count == 1
+    assert jobs[1].task_group_id == original_job.task_group_id
 
 
 def test_list_reports_pagination_has_more(db_session) -> None:
     user = make_user(db_session)
     storage = FakeStorage()
     # Create 3 reports
-    r1 = create_report(db_session, user, make_upload("r1.pdf"), "Company 1", "2023", storage)
-    r2 = create_report(db_session, user, make_upload("r2.pdf"), "Company 2", "2024", storage)
-    r3 = create_report(db_session, user, make_upload("r3.pdf"), "Company 3", "2025", storage)
+    create_report(db_session, user, make_upload("r1.pdf"), "Company 1", "2023", storage)
+    create_report(db_session, user, make_upload("r2.pdf"), "Company 2", "2024", storage)
+    create_report(db_session, user, make_upload("r3.pdf"), "Company 3", "2025", storage)
 
     items, total = list_reports(db_session, user, limit=2, offset=0)
     assert total == 3

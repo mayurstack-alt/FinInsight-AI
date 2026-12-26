@@ -6,7 +6,7 @@ import logging
 import re
 import traceback
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -154,7 +154,7 @@ class JsonLogFormatter(JsonFormatter):
         message_dict: dict[str, Any],
     ) -> None:
         super().add_fields(log_record, record, message_dict)
-        log_record["timestamp"] = datetime.fromtimestamp(record.created, timezone.utc).isoformat()
+        log_record["timestamp"] = datetime.fromtimestamp(record.created, UTC).isoformat()
         log_record["level"] = record.levelname
         log_record["logger"] = record.name
         request_id = getattr(record, "request_id", None) or request_id_ctx.get()
@@ -188,3 +188,7 @@ def configure_logging(*, level: int = logging.INFO, as_json: bool = True) -> Non
         framework_logger.handlers.clear()
         framework_logger.propagate = True
         framework_logger.disabled = False
+
+    # HTTP client INFO records contain the full private Storage object URL.
+    for logger_name in ("httpx", "httpcore"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)

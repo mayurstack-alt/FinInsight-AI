@@ -67,12 +67,21 @@ def get_engine():
     return create_engine(settings.database_url, pool_pre_ping=True)
 
 
-# Module-level convenience alias kept for compatibility with existing imports.
-# Any code that calls ``engine.connect()`` directly should use ``get_engine()``
-# so it benefits from the lazy initialisation.
-engine = get_engine()
+@lru_cache(maxsize=1)
+def get_session_factory() -> sessionmaker[Session]:
+    """Return (and cache) the SQLAlchemy session factory bound to the lazy engine."""
+    return sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+def SessionLocal() -> Session:
+    """Create one SQLAlchemy session without constructing the engine at import time."""
+    return get_session_factory()()
+
+
+def __getattr__(name: str):
+    if name == "engine":
+        return get_engine()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def check_database_connectivity() -> None:

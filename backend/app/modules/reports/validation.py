@@ -43,7 +43,10 @@ def sanitize_pdf_filename(filename: str | None) -> str:
     return f"{safe_stem}.pdf"
 
 
-def validate_pdf_upload(upload: UploadFile, max_size_bytes: int) -> ValidatedPdf:
+def validate_and_read_pdf_upload(
+    upload: UploadFile, max_size_bytes: int
+) -> tuple[ValidatedPdf, bytes]:
+    """Validate and read the PDF payload once into a bounded buffer."""
     filename = sanitize_pdf_filename(upload.filename)
     if upload.content_type != "application/pdf":
         raise ApplicationError(422, "invalid_pdf", "Only PDF files are accepted")
@@ -56,29 +59,22 @@ def validate_pdf_upload(upload: UploadFile, max_size_bytes: int) -> ValidatedPdf
     except (OSError, ValueError) as exc:
         raise ApplicationError(422, "invalid_pdf", "The uploaded file could not be read") from exc
 
-    size = 0
-    header = b""
+    buffer = bytearray()
     while True:
-        chunk = stream.read(min(_CHUNK_SIZE, max_size_bytes + 1 - size))
+        chunk = stream.read(min(_CHUNK_SIZE, max_size_bytes + 1 - len(buffer)))
         if not chunk:
             break
-        if not header:
-            header = chunk[:5]
-        size += len(chunk)
-        if size > max_size_bytes:
+        buffer.extend(chunk)
+        if len(buffer) > max_size_bytes:
             raise ApplicationError(413, "file_too_large", "The PDF exceeds the maximum allowed size")
 
-    if size == 0 or not header.startswith(b"%PDF-"):
+    payload = bytes(buffer)
+    if not payload or not payload.startswith(b"%PDF-"):
         raise ApplicationError(422, "invalid_pdf", "The uploaded file is not a valid PDF")
 
-    # A signature alone is easy to spoof. The upload has already been size-bounded,
-    # so parse its complete contents before accepting it for Storage. PyMuPDF needs
-    # the full PDF structure (including cross-reference data), not just the header.
+    # A signature alone is easy to spoof. Parse the complete bounded payload
+    # before accepting it for Storage.
     try:
-        stream.seek(0)
-        payload = stream.read(max_size_bytes + 1)
-        if len(payload) != size:
-            raise ApplicationError(422, "invalid_pdf", "The uploaded file could not be read")
         with pymupdf.open(stream=payload, filetype="pdf") as document:
             if document.needs_pass or document.page_count < 1:
                 raise ApplicationError(422, "invalid_pdf", "The uploaded file is not a readable PDF")
@@ -86,5 +82,13 @@ def validate_pdf_upload(upload: UploadFile, max_size_bytes: int) -> ValidatedPdf
         raise
     except Exception as exc:  # Invalid and damaged user PDFs can raise parser-specific exceptions.
         raise ApplicationError(422, "invalid_pdf", "The uploaded file is not a readable PDF") from exc
-    stream.seek(0)
-    return ValidatedPdf(filename=filename, size=size)
+    return ValidatedPdf(filename=filename, size=len(payload)), payload
+
+
+def validate_pdf_upload(upload: UploadFile, max_size_bytes: int) -> ValidatedPdf:
+    validated, _payload = validate_and_read_pdf_upload(upload, max_size_bytes)
+    try:
+        upload.file.seek(0)
+    except (OSError, ValueError):
+        pass
+    return validated

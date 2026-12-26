@@ -8,9 +8,12 @@ Design rules
   should never be serialised to logs or API responses.
 """
 
+import ipaddress
 import logging
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -47,6 +50,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     app_name: str = "FinInsight AI"
     api_v1_prefix: str = "/api/v1"
+    environment: Literal["development", "staging", "production"] = "development"
 
     # ------------------------------------------------------------------ #
     # Supabase — public / publishable (safe to use in browser-visible code) #
@@ -76,6 +80,10 @@ class Settings(BaseSettings):
     pdf_text_min_characters: int = Field(default=35, ge=1, le=1000)
     pdf_ocr_dpi: int = Field(default=200, ge=100, le=400)
     pdf_ocr_timeout_seconds: int = Field(default=30, ge=1, le=180)
+    pdf_ocr_image_coverage: float = Field(default=0.35, gt=0, le=1)
+    pdf_ocr_hidden_text_fraction: float = Field(default=0.5, gt=0, le=1)
+    pdf_ocr_max_pages: int = Field(default=100, ge=1, le=500)
+    pdf_ocr_max_retries: int = Field(default=20, ge=0, le=100)
 
     # ------------------------------------------------------------------ #
     # Storage / downloads                                                   #
@@ -86,7 +94,12 @@ class Settings(BaseSettings):
     # Infrastructure                                                        #
     # ------------------------------------------------------------------ #
     redis_url: str = "redis://localhost:6379/0"
+    redis_password: str | None = None
     frontend_origins: str = "http://localhost:5173"
+    trusted_proxy_ips: str = ""
+    allow_legacy_hs256: bool = True
+    hsts_max_age_seconds: int = Field(default=31536000, ge=0)
+    derived_data_retention_days: int = Field(default=30, ge=0, le=3650)
     tesseract_cmd: str | None = None
 
     # ------------------------------------------------------------------ #
@@ -116,7 +129,59 @@ class Settings(BaseSettings):
         return v
 
     @model_validator(mode="after")
-    def _warn_unconfigured_supabase(self) -> "Settings":
+    def _validate_configuration(self) -> "Settings":
+        # Validate trusted proxy entries eagerly in all environments so bad CIDRs fail fast.
+        for entry in self.trusted_proxy_ips.split(","):
+            raw = entry.strip()
+            if raw:
+                try:
+                    ipaddress.ip_network(raw, strict=False)
+                except ValueError as exc:
+                    raise ValueError(
+                        "TRUSTED_PROXY_IPS must contain valid IP addresses or CIDR ranges."
+                    ) from exc
+
+        if self.environment == "production":
+            errors: list[str] = []
+            if not self.supabase_url:
+                errors.append("SUPABASE_URL is required in production.")
+            elif urlparse(self.supabase_url).scheme != "https" or not urlparse(self.supabase_url).hostname:
+                errors.append("SUPABASE_URL must be an HTTPS URL in production.")
+            if not self.supabase_publishable_key:
+                errors.append("SUPABASE_PUBLISHABLE_KEY is required in production.")
+            if not self.supabase_service_role_key:
+                errors.append("SUPABASE_SERVICE_ROLE_KEY is required in production.")
+
+            db_parsed = urlparse(self.database_url)
+            if self.database_url_is_default or not db_parsed.scheme.startswith("postgresql") or not db_parsed.hostname:
+                errors.append("DATABASE_URL must be set to a non-default PostgreSQL URL in production.")
+            elif db_parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+                errors.append("DATABASE_URL must not target localhost in production.")
+
+            redis_parsed = urlparse(self.redis_url)
+            if redis_parsed.scheme not in {"redis", "rediss"} or not redis_parsed.hostname:
+                errors.append("REDIS_URL must be a valid redis:// or rediss:// URL in production.")
+            elif redis_parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+                errors.append("REDIS_URL must not target localhost in production.")
+            elif not redis_parsed.password and not self.redis_password and redis_parsed.scheme != "rediss":
+                errors.append("REDIS_URL must use authentication or TLS (rediss://) in production.")
+
+            origins = self.cors_origins
+            if not origins:
+                errors.append("FRONTEND_ORIGINS must specify at least one origin in production.")
+            for origin in origins:
+                if origin == "*":
+                    errors.append("FRONTEND_ORIGINS must not contain wildcard '*' in production.")
+                    break
+                parsed_origin = urlparse(origin)
+                if parsed_origin.scheme != "https" or not parsed_origin.hostname:
+                    errors.append("FRONTEND_ORIGINS entries must use HTTPS in production.")
+                    break
+
+            if errors:
+                raise ValueError("Invalid production configuration: " + " ".join(errors))
+            return self
+
         if not self.supabase_url:
             logger.warning(
                 "SUPABASE_URL is not set. Authentication will not work until "
@@ -136,6 +201,14 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def trusted_proxy_networks(self) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        return tuple(
+            ipaddress.ip_network(entry.strip(), strict=False)
+            for entry in self.trusted_proxy_ips.split(",")
+            if entry.strip()
+        )
 
     @property
     def supabase_storage_configured(self) -> bool:

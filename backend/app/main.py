@@ -12,11 +12,13 @@ from app.core.logging import configure_logging
 
 configure_logging()
 
-from app.api.routes import health, reports, users  # noqa: E402
-from app.config import settings  # noqa: E402
-from app.core.exceptions import register_exception_handlers  # noqa: E402
-from app.core.middleware import RequestIdMiddleware, SecurityHeadersMiddleware  # noqa: E402
-from app.database import check_database_connectivity  # noqa: E402
+from app.api.routes import dashboard, health, reports, users
+from app.config import settings
+from app.core.exceptions import register_exception_handlers
+from app.core.middleware import RequestIdMiddleware, SecurityHeadersMiddleware
+from app.database import check_database_connectivity
+from app.modules.auth.service import close_token_verifiers
+from app.modules.financial_analysis import models as financial_analysis_models  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ async def lifespan(app: FastAPI):
         logger.info("Startup checks passed — application ready.")
         yield
     finally:
+        await close_token_verifiers()
         if limiter_initialized:
             await FastAPILimiter.close()
             FastAPILimiter.redis = None
@@ -67,3 +70,4 @@ register_exception_handlers(app)
 app.include_router(health.router, prefix=settings.api_v1_prefix)
 app.include_router(users.router, prefix=f"{settings.api_v1_prefix}/users")
 app.include_router(reports.router, prefix=f"{settings.api_v1_prefix}/reports")
+app.include_router(dashboard.router, prefix=f"{settings.api_v1_prefix}/dashboard")

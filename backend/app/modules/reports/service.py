@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -22,7 +22,16 @@ from app.modules.reports.models import (
     ReportStatus,
     TaskType,
 )
-from app.modules.reports.validation import validate_pdf_upload
+from app.modules.reports.processing import (
+    PUBLICATION_REPLAY_DELAY,
+    WORKER_RECOVERY_DELAY,
+    active_job,
+    lock_report,
+    new_attempt,
+    older_than,
+    publish_attempt,
+)
+from app.modules.reports.validation import validate_and_read_pdf_upload
 from app.modules.storage.service import ReportStorage, StorageOperationError, storage
 
 logger = logging.getLogger(__name__)
@@ -95,7 +104,7 @@ def create_report(
 ) -> Report:
     if report_storage is None:
         report_storage = storage
-    validated = validate_pdf_upload(upload, get_settings().max_pdf_size_bytes)
+    validated, pdf_bytes = validate_and_read_pdf_upload(upload, get_settings().max_pdf_size_bytes)
     normalized_company = company_name.strip()
     normalized_period = reporting_period.strip()
     if not normalized_company or len(normalized_company) > 255:
@@ -106,9 +115,10 @@ def create_report(
     user_id = _user_uuid(user)
     report_id = uuid4()
     object_path = f"{user_id}/{report_id}/{validated.filename}"
+
     uploaded = False
     try:
-        report_storage.upload(object_path, upload.file)
+        report_storage.upload(object_path, pdf_bytes)
         uploaded = True
         if db.get(Profile, user_id) is None:
             db.add(Profile(id=user_id))
@@ -121,18 +131,21 @@ def create_report(
             storage_path=object_path,
             file_size=validated.size,
             file_type="application/pdf",
-            status=ReportStatus.UPLOADED,
+            status=ReportStatus.PENDING,
         )
-        db.add(report)
+        job = new_attempt(report_id)
+        job.report = report
+        db.add_all([report, job])
+        db.flush()
+        job_id = job.id
         db.commit()
-        db.refresh(report)
-        return report
     except StorageOperationError as exc:
         db.rollback()
-        try:
-            report_storage.delete(object_path)
-        except StorageOperationError:
-            logger.error("Failed upload cleanup requires reconciliation", extra={"report_id": str(report_id)})
+        if uploaded:
+            try:
+                report_storage.delete(object_path)
+            except StorageOperationError:
+                logger.error("Failed upload cleanup requires reconciliation", extra={"report_id": str(report_id)})
         raise _storage_error(exc) from exc
     except Exception as exc:
         db.rollback()
@@ -146,6 +159,8 @@ def create_report(
             raise
         logger.error("Report metadata persistence failed", extra={"report_id": str(report_id)})
         raise ApplicationError(500, "report_create_failed", "The report could not be saved") from exc
+    publish_attempt(db, report_id, user_id, job_id)
+    return report
 
 
 def list_reports(
@@ -154,11 +169,19 @@ def list_reports(
     limit: int = 20,
     offset: int = 0,
     status_filter: ReportStatus | None = None,
+    *,
+    search: str | None = None,
 ) -> tuple[list[Report], int]:
     user_id = _user_uuid(user)
     filters = [Report.user_id == user_id, Report.deleted_at.is_(None)]
     if status_filter is not None:
         filters.append(Report.status == status_filter)
+    if search and search.strip():
+        term = search.strip()
+        filters.append(
+            Report.company_name.icontains(term, autoescape=True)
+            | Report.reporting_period.icontains(term, autoescape=True)
+        )
     total = db.scalar(select(func.count()).select_from(Report).where(*filters)) or 0
     items = list(
         db.scalars(
@@ -224,49 +247,59 @@ def retry_report(
     *,
     owned_report: Report | None = None,
 ) -> Report:
-    """Reset a failed report to pending and record a new queued processing attempt."""
+    """Resume unpublished work or start a new attempt after a terminal failure."""
     user_id = _user_uuid(user)
-    report = _report_or_404(db, report_id, user_id, owned_report=owned_report)
-    if report.status != ReportStatus.FAILED:
-        raise ApplicationError(
-            409,
-            "invalid_report_state",
-            f"Only reports in 'failed' status can be retried; current status is '{report.status.value}'",
-        )
-
-    latest_job = db.scalar(
-        select(ProcessingJob)
-        .where(ProcessingJob.report_id == report.id)
-        .order_by(ProcessingJob.retry_count.desc())
-        .limit(1)
-    )
-
-    if latest_job is not None:
-        new_job = ProcessingJob(
-            report_id=report.id,
-            task_group_id=latest_job.task_group_id,
-            task_type=latest_job.task_type,
-            retry_count=latest_job.retry_count + 1,
-            status=ProcessingJobStatus.QUEUED,
-        )
-    else:
-        new_job = ProcessingJob(
-            report_id=report.id,
-            task_type=TaskType.PDF_EXTRACTION,
-            retry_count=0,
-            status=ProcessingJobStatus.QUEUED,
-        )
-
-    report.status = ReportStatus.PENDING
-    db.add(new_job)
+    _report_or_404(db, report_id, user_id, owned_report=owned_report)
     try:
+        report = lock_report(db, report_id, user_id)
+        if report is None or report.deleted_at is not None:
+            raise ApplicationError(404, "report_not_found", "Report not found")
+
+        job = active_job(db, report_id)
+        if job is not None and job.status == ProcessingJobStatus.QUEUED:
+            if job.published_at is not None and not older_than(
+                job.published_at, PUBLICATION_REPLAY_DELAY
+            ):
+                raise ApplicationError(409, "processing_active", "Report processing is already queued")
+            # Recover an unpublished attempt or a message lost before it was claimed.
+            job.published_at = None
+            # Older retry rows could inherit the analysis stage's task type.
+            job.task_type = TaskType.PDF_EXTRACTION
+        else:
+            if job is not None:
+                if not older_than(job.started_at or job.updated_at, WORKER_RECOVERY_DELAY):
+                    raise ApplicationError(409, "processing_active", "Report processing is already running")
+                job.status = ProcessingJobStatus.FAILED
+                job.error_message = "The worker did not finish within its time limit."
+                job.completed_at = datetime.now(UTC)
+                db.flush()
+            elif report.status not in {ReportStatus.FAILED, ReportStatus.UPLOADED}:
+                raise ApplicationError(409, "invalid_report_state", "Report cannot be retried in its current state")
+            else:
+                job = db.scalar(
+                    select(ProcessingJob)
+                    .where(ProcessingJob.report_id == report_id)
+                    .order_by(ProcessingJob.created_at.desc(), ProcessingJob.retry_count.desc())
+                    .limit(1)
+                )
+            job = new_attempt(report_id, job)
+            db.add(job)
+        report.status = ReportStatus.PENDING
+        db.flush()
+        job_id = job.id
         db.commit()
-        db.refresh(report)
-        return report
+    except ApplicationError:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        raise ApplicationError(409, "processing_active", "Report processing is already scheduled") from exc
     except SQLAlchemyError as exc:
         db.rollback()
-        logger.error("Failed to commit report retry state", extra={"report_id": str(report.id)})
+        logger.error("Failed to commit report retry state", extra={"report_id": str(report_id)})
         raise ApplicationError(500, "retry_failed", "The report retry could not be initialized") from exc
+    publish_attempt(db, report_id, user_id, job_id)
+    return report
 
 
 def get_download_url(
@@ -298,24 +331,36 @@ def delete_report(
 ) -> None:
     if report_storage is None:
         report_storage = storage
-    report = _report_or_404(
+    user_id = _user_uuid(user)
+    _report_or_404(
         db,
         report_id,
-        _user_uuid(user),
+        user_id,
         include_deleted=True,
         owned_report=owned_report,
     )
+    report = lock_report(db, report_id, user_id)
+    if report is None:
+        raise ApplicationError(404, "report_not_found", "Report not found")
     if report.storage_deleted_at is not None:
+        db.rollback()
         return
 
     if report.deleted_at is None:
         report.deleted_at = datetime.now(UTC)
+        job = active_job(db, report_id)
+        if job is not None:
+            job.status = ProcessingJobStatus.FAILED
+            job.error_message = "Report deleted."
+            job.completed_at = report.deleted_at
         try:
             db.commit()
         except SQLAlchemyError as exc:
             db.rollback()
             logger.error("Report deletion state could not be saved", extra={"report_id": str(report.id)})
             raise ApplicationError(500, "report_delete_failed", "The report could not be deleted") from exc
+    else:
+        db.rollback()
 
     try:
         report_storage.delete(report.storage_path)
@@ -330,3 +375,40 @@ def delete_report(
         db.rollback()
         logger.error("Report storage cleanup state could not be saved", extra={"report_id": str(report.id)})
         raise ApplicationError(500, "report_delete_failed", "The report could not be deleted") from exc
+
+
+def purge_expired_deleted_reports(
+    db: Session,
+    *,
+    retention_days: int | None = None,
+) -> int:
+    """Purge derived financial rows for soft-deleted reports past retention.
+
+    Only targets reports where both ``deleted_at`` and ``storage_deleted_at`` are
+    populated and ``deleted_at`` is older than ``retention_days``. Never called
+    automatically against hosted databases during tests.
+    """
+    from app.modules.financial_analysis.models import (
+        ExtractedFinancial,
+        FinancialHealthScore,
+        FinancialRatio,
+        RiskFlag,
+    )
+
+    days = get_settings().derived_data_retention_days if retention_days is None else retention_days
+    cutoff = datetime.now(UTC) - timedelta(days=max(0, days))
+    expired_ids = list(
+        db.scalars(
+            select(Report.id).where(
+                Report.deleted_at.is_not(None),
+                Report.storage_deleted_at.is_not(None),
+                Report.deleted_at <= cutoff,
+            )
+        ).all()
+    )
+    if not expired_ids:
+        return 0
+    for model in (ExtractedFinancial, FinancialRatio, FinancialHealthScore, RiskFlag):
+        db.execute(delete(model).where(model.report_id.in_(expired_ids)))
+    db.commit()
+    return len(expired_ids)

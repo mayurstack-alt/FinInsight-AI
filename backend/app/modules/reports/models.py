@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -27,6 +28,12 @@ from app.database import Base
 
 if TYPE_CHECKING:
     from app.modules.auth.models import Profile
+    from app.modules.financial_analysis.models import (
+        ExtractedFinancial,
+        FinancialHealthScore,
+        FinancialRatio,
+        RiskFlag,
+    )
 
 
 class ReportStatus(str, enum.Enum):
@@ -42,6 +49,10 @@ class ProcessingJobStatus(str, enum.Enum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+
+
+ACTIVE_JOB_STATUSES = (ProcessingJobStatus.QUEUED, ProcessingJobStatus.RUNNING)
+_ACTIVE_JOB_PREDICATE = text("status IN ('queued', 'running')")
 
 
 class TaskType(str, enum.Enum):
@@ -65,6 +76,7 @@ class Report(Base):
     """Metadata for a user's annual report; PDF bytes remain in private storage."""
 
     __tablename__ = "reports"
+
     __table_args__ = (
         CheckConstraint(
             "length(trim(company_name)) BETWEEN 1 AND 255",
@@ -146,15 +158,38 @@ class Report(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    # Phase 7 — financial analysis results (cascade delete with report)
+    extracted_financials: Mapped[list[ExtractedFinancial]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    financial_ratios: Mapped[list[FinancialRatio]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    health_score: Mapped[FinancialHealthScore | None] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
+    risk_flags: Mapped[list[RiskFlag]] = relationship(
+        back_populates="report",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class ProcessingJob(Base):
-    """One execution attempt; retries share a task_group_id and increment retry_count."""
+    """One pipeline attempt, from PDF extraction through financial analysis."""
 
     __tablename__ = "processing_jobs"
     __table_args__ = (
         # task_type is constrained by the TaskType Enum column definition above.
         CheckConstraint("retry_count >= 0", name="retry_count_nonnegative"),
+        CheckConstraint("automatic_retry_count >= 0", name="automatic_retry_count_nonnegative"),
         CheckConstraint(
             "completed_at IS NULL OR started_at IS NULL OR completed_at >= started_at",
             name="completion_after_start",
@@ -167,6 +202,13 @@ class ProcessingJob(Base):
             "task_group_id", "retry_count", name="uq_processing_jobs_group_attempt"
         ),
         Index("ix_processing_jobs_report_status", "report_id", "status"),
+        Index(
+            "uq_processing_jobs_active_report",
+            "report_id",
+            unique=True,
+            postgresql_where=_ACTIVE_JOB_PREDICATE,
+            sqlite_where=_ACTIVE_JOB_PREDICATE,
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -205,7 +247,13 @@ class ProcessingJob(Base):
     retry_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    automatic_retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extraction_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    analysis_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

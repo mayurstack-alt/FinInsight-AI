@@ -1,0 +1,7 @@
+# Deferred Phase 9 RAG / Pinecone dependencies (not installed in current runtime image).
+# NOTE: PyPI langchain-pinecone stable releases currently declare Requires-Python: <3.14.
+# Recheck for a Python 3.14-compatible stable release before implementing Phase 9.
+langchain
+langchain-community
+langchain-text-splitters
+langchain-pinecone>=0.2.13

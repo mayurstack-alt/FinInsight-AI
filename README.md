@@ -17,13 +17,13 @@ Annual reports are lengthy, inconsistent in layout, and difficult to compare wit
 - Provide deterministic financial calculations and explainable risk indicators.
 - Support report-grounded narrative questions with authorized retrieval and citations.
 
-The product analyzes one company's report at a time. Comparing two companies or their financial performance is out of scope.
+The product analyzes one company's report at a time. Comparing two companies or their financial performance is out of scope. The current IT services MVP analysis supports five companies: TCS (Tata Consultancy Services), Infosys, Wipro, HCLTech (HCL Technologies), and Tech Mahindra.
 
 ## Capabilities
 
 The repository provides a React sign-in client using Supabase Google OAuth, a FastAPI foundation, Supabase JWT verification, report metadata and private PDF storage APIs, SQLAlchemy models and Alembic migrations, Redis-backed API rate limiting, and a standalone PDF extraction pipeline. The PDF pipeline extracts text and tables, detects financial statement pages, selectively invokes Tesseract OCR, and returns normalized values with validation and source references.
 
-Financial ratio analysis, risk scoring, dashboard results, Celery task dispatch for report processing, Pinecone indexing, and AI Copilot conversations are product capabilities planned for later implementation. The core infrastructure for Celery and Redis is configured, but report processing is not currently dispatched to a worker. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) for the precise implementation, testing, and limitation record.
+Celery workers process uploaded reports through PDF extraction, deterministic financial ratios, risk detection, and health scoring. Dashboard results, Pinecone indexing, and AI Copilot conversations are planned. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) for implementation and verification details.
 
 ## Technology stack
 
@@ -35,7 +35,7 @@ Financial ratio analysis, risk scoring, dashboard results, Celery task dispatch 
 | Authentication | Supabase Auth with Google OAuth; verified Supabase access tokens |
 | Relational data | Supabase PostgreSQL, SQLAlchemy 2.0, Alembic |
 | Private file storage | Supabase Storage |
-| Background processing foundation | Celery and Redis |
+| Background processing | Celery and Redis |
 | PDF text and table extraction | PyMuPDF and pdfplumber |
 | OCR | Tesseract OCR through pytesseract |
 | Data handling | Pandas and NumPy |
@@ -56,11 +56,11 @@ flowchart LR
     API --> DB[(Supabase PostgreSQL)]
     API --> STORE[(Private Supabase Storage<br/>annual-reports)]
     API -->|Rate-limit counters| REDIS[(Redis)]
-    API -. planned task dispatch .-> REDIS
-    REDIS -. planned queue .-> WORKER[Celery worker]
-    WORKER -. planned processing .-> PDF[PDF extraction and OCR]
-    API --> PDF
-    PDF -->|Structured values with provenance| ANALYSIS[Planned financial analysis]
+    API -->|Publish committed processing job| REDIS
+    REDIS -->|Deliver job| WORKER[Celery worker]
+    WORKER -->|Download owned PDF| STORE
+    WORKER --> PDF[PDF extraction and OCR]
+    PDF -->|Structured values with provenance| ANALYSIS[Financial analysis]
     ANALYSIS --> DB
     PDF -. narrative text .-> RAG[Planned LangChain RAG]
     RAG --> VDB[(Planned Pinecone index)]
@@ -68,7 +68,7 @@ flowchart LR
     CHAT --> API
 ```
 
-The PDF extraction pipeline is reusable independently of FastAPI and is designed for later worker invocation. The diagram's dotted connections denote planned processing integration, not active task dispatch. PostgreSQL is the source of truth for user profiles, report metadata, processing records, and future structured analysis. Redis is used for rate-limit state and is configured as the Celery broker; it is not the durable application database.
+The PDF extraction pipeline also runs independently through a local CLI. PostgreSQL stores profiles, reports, processing attempts, and structured results. Redis holds rate-limit counters and delivers Celery messages.
 
 ## System components
 
@@ -77,9 +77,9 @@ The PDF extraction pipeline is reusable independently of FastAPI and is designed
 - **Auth and profiles:** Supabase Auth manages identity; the `profiles` table stores application-specific profile fields keyed by the Supabase user UUID.
 - **Reports and storage:** `reports` stores PDF metadata and status. PDF bytes live in the private `annual-reports` Supabase Storage bucket.
 - **Database:** `processing_jobs` records processing attempts; Alembic manages application schema changes.
-- **PDF processing:** PyMuPDF loads and extracts page text, statement detection selects likely financial pages, pdfplumber extracts tables, Pandas-based normalization structures values, and pytesseract invokes Tesseract for selected scanned pages.
-- **Worker infrastructure:** Docker Compose defines the API, Redis, and a Celery worker. Report-processing tasks are not yet dispatched.
-- **Financial analysis:** Planned deterministic calculations, ratios, risk rules, and health scoring.
+- **PDF processing:** PyMuPDF extracts page text and layout blocks; candidate discovery and contextual classification distinguish statement pages from sections such as contents, auditor reports, and notes. Evidence-based grouping identifies likely multi-page statements and standalone/consolidated scope. pdfplumber extracts tables, Pandas-based normalization structures values, validation emits source-linked warnings, and pytesseract invokes Tesseract for selected scanned pages. The current rules remain heuristic and require real-report evaluation for accuracy claims.
+- **Worker:** Celery claims processing attempts in PostgreSQL and runs PDF extraction and financial analysis outside the HTTP request.
+- **Financial analysis:** Deterministic ratios, risk rules, and health scoring, with outputs stored in PostgreSQL.
 - **Narrative retrieval and Copilot:** Planned report chunking, authorized retrieval with LangChain and Pinecone, and grounded responses from a provider that will be selected later.
 
 ## Data flow
@@ -87,17 +87,18 @@ The PDF extraction pipeline is reusable independently of FastAPI and is designed
 1. A user signs in with Google through Supabase Auth. The frontend sends the Supabase access token to FastAPI.
 2. FastAPI verifies the token and derives the user UUID from the verified identity.
 3. An authenticated user uploads a PDF. The API checks the extension, declared media type, PDF signature, size limit, and parseability before storing it in the private bucket.
-4. PostgreSQL stores report metadata and ownership. Report access is scoped to the authenticated user's UUID; storage paths are not accepted as authorization input.
-5. The standalone processor reads a controlled PDF input or an authorized stored report. It extracts page text, detects statements, extracts tables, selectively runs OCR, and returns normalized values with page/table provenance and validation warnings.
-6. Future worker integration will run long-running processing outside HTTP requests. Future analysis and RAG stages will consume the extracted data through separate structured-finance and narrative-retrieval paths.
+4. The API commits report metadata and the processing attempt in PostgreSQL, then publishes the job to Redis.
+5. The worker claims the attempt, verifies report ownership, downloads the private PDF, and runs extraction and financial analysis. It commits the outputs and completion status together.
+6. The report owner can poll `GET /api/v1/reports/{id}/status`. If `awaiting_publication` is true, the owner can recover the saved attempt with `POST /api/v1/reports/{id}/retry`.
 
 ## Data and security design
 
-The relational schema contains three application models:
+The core relational models are:
 
 - `profiles`: application profile fields keyed by the Supabase Auth user UUID.
 - `reports`: report metadata, owner, storage reference, file details, processing status, and deletion/cleanup state.
 - `processing_jobs`: individual processing attempts associated with a report.
+- `extracted_financials`, `financial_ratios`, `financial_health_scores`, and `risk_flags`: structured inputs and analysis outputs.
 
 Original PDF bytes remain in Supabase Storage. The bucket is private, downloads use short-lived signed URLs after an ownership check, and browser clients do not receive the service-role key. Database operations use SQLAlchemy ORM expressions and Alembic migrations. Application-level ownership checks remain required when backend credentials bypass Supabase RLS.
 
@@ -133,7 +134,7 @@ docker compose up redis -d
 uvicorn app.main:app --reload
 ```
 
-The API health endpoint is `http://localhost:8000/api/v1/health`. The local API requires both Redis and a reachable PostgreSQL database at startup: Redis initializes distributed rate limiting, and the startup check verifies the database connection. Set `DATABASE_URL` to a development Supabase PostgreSQL connection string before starting the API. The health endpoint reports process liveness; it is not a separate readiness probe.
+The Redis service publishes port 6379 on the local loopback interface for a host-run API. The API health endpoint is `http://localhost:8000/api/v1/health`. The local API requires both Redis and a reachable PostgreSQL database at startup: Redis initializes distributed rate limiting, and the startup check verifies the database connection. Set `DATABASE_URL` to a development Supabase PostgreSQL connection string before starting the API. The health endpoint reports process liveness; it is not a separate readiness probe.
 
 ### Frontend
 
@@ -150,13 +151,13 @@ Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` in `frontend/.env.lo
 
 ### API, worker, and Redis containers
 
-From the repository root, after configuring `backend/.env`:
+From the repository root, after configuring `backend/.env` and applying the migrations to the development database:
 
 ```powershell
 docker compose up --build
 ```
 
-This runs the FastAPI API, Redis, and one Celery worker in Linux containers. The frontend runs separately with Vite. The worker infrastructure is present; report processing is not currently connected to Celery tasks.
+This runs the FastAPI API, Redis, and one Celery worker in Linux containers. The frontend runs separately with Vite.
 
 ### Run the standalone PDF processor
 

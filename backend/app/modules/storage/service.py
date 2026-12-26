@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from functools import lru_cache
-from typing import BinaryIO
+from weakref import WeakKeyDictionary
 
 from storage3.exceptions import StorageApiError
 from storage3.utils import StorageException
@@ -16,7 +18,8 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 BUCKET_NAME = "annual-reports"
 
-_bucket_verified_at: dict[tuple[int, str], float] = {}
+_bucket_cache_lock = threading.Lock()
+_bucket_verified_at: WeakKeyDictionary[Client, dict[str, float]] = WeakKeyDictionary()
 
 
 class StorageOperationError(Exception):
@@ -39,7 +42,8 @@ def _provider_status(exc: Exception) -> int | None:
 def reset_storage_client() -> None:
     """Clear cached storage client and verified bucket states (useful on credential rotation)."""
     _get_client.cache_clear()
-    _bucket_verified_at.clear()
+    with _bucket_cache_lock:
+        _bucket_verified_at.clear()
 
 
 @lru_cache(maxsize=1)
@@ -54,19 +58,22 @@ def _get_client() -> Client:
             options=SyncClientOptions(auto_refresh_token=False, persist_session=False),
         )
     except Exception as exc:
-        logger.error("Supabase Storage client initialization failed")
+        logger.error(
+            "Supabase Storage client initialization failed",
+            extra={"error_type": type(exc).__name__, "errno": getattr(exc, "errno", None)},
+        )
         raise StorageOperationError("client_initialization") from exc
 
 
 def _bucket(client: Client):
-    import time
     settings = get_settings()
     storage = client.storage
-    cache_key = (id(client), BUCKET_NAME)
     now = time.monotonic()
 
-    if now - _bucket_verified_at.get(cache_key, 0.0) < 300.0:
-        return storage.from_(BUCKET_NAME)
+    with _bucket_cache_lock:
+        verified_map = _bucket_verified_at.get(client)
+        if verified_map and now - verified_map.get(BUCKET_NAME, 0.0) < 300.0:
+            return storage.from_(BUCKET_NAME)
 
     try:
         bucket_info = storage.get_bucket(BUCKET_NAME)
@@ -103,7 +110,8 @@ def _bucket(client: Client):
     if allowed_types is not None and "application/pdf" not in allowed_types:
         logger.error("Supabase report bucket does not allow PDF files")
         raise StorageOperationError("bucket_configuration")
-    _bucket_verified_at[cache_key] = now
+    with _bucket_cache_lock:
+        _bucket_verified_at.setdefault(client, {})[BUCKET_NAME] = now
     return storage.from_(BUCKET_NAME)
 
 
@@ -117,17 +125,20 @@ class ReportStorage:
     def client(self) -> Client:
         return self._client or _get_client()
 
-    def upload(self, path: str, stream: BinaryIO) -> None:
+    def upload(self, path: str, pdf_bytes: bytes) -> None:
         try:
             _bucket(self.client).upload(
                 path,
-                stream,
+                pdf_bytes,
                 file_options={"content-type": "application/pdf", "upsert": "false"},
             )
         except StorageOperationError:
             raise
         except Exception as exc:
-            logger.error("Supabase PDF upload failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF upload failed",
+                extra={"operation": "upload", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("upload", _provider_status(exc)) from exc
 
     def metadata(self, path: str) -> dict[str, object]:
@@ -139,20 +150,43 @@ class ReportStorage:
         except StorageOperationError:
             raise
         except Exception as exc:
-            logger.error("Supabase PDF metadata lookup failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF metadata lookup failed",
+                extra={"operation": "metadata", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("metadata", _provider_status(exc)) from exc
 
-    def download(self, path: str) -> bytes:
+    def download(self, path: str, *, max_bytes: int | None = None) -> bytes:
         """Download an object selected from an owned report row, never a request path."""
         try:
-            payload = _bucket(self.client).download(path)
+            bucket = _bucket(self.client)
+            if max_bytes is not None:
+                try:
+                    info = bucket.info(path)
+                    meta = info.get("metadata") if isinstance(info, dict) else getattr(info, "metadata", None)
+                    size = meta.get("size") if isinstance(meta, dict) else None
+                    if isinstance(size, (int, float)) and size > max_bytes:
+                        raise StorageOperationError("download_too_large", 413)
+                except StorageOperationError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - fall back to post-read byte cap if metadata probe fails
+                    logger.debug(
+                        "Supabase PDF pre-download metadata check skipped",
+                        extra={"operation": "download_preflight", "error_type": type(exc).__name__},
+                    )
+            payload = bucket.download(path)
             if not isinstance(payload, bytes):
                 payload = bytes(payload)
+            if max_bytes is not None and len(payload) > max_bytes:
+                raise StorageOperationError("download_too_large", 413)
             return payload
         except StorageOperationError:
             raise
         except Exception as exc:
-            logger.error("Supabase PDF download failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF download failed",
+                extra={"operation": "download", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("download", _provider_status(exc)) from exc
 
     def create_signed_download_url(self, path: str) -> tuple[str, int]:
@@ -166,7 +200,10 @@ class ReportStorage:
         except StorageOperationError:
             raise
         except Exception as exc:
-            logger.error("Supabase signed URL creation failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase signed URL creation failed",
+                extra={"operation": "signed_url", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("signed_url", _provider_status(exc)) from exc
 
     def delete(self, path: str) -> None:
@@ -178,10 +215,16 @@ class ReportStorage:
             # Storage may return not-found when a prior partial cleanup already succeeded.
             if _provider_status(exc) == 404:
                 return
-            logger.error("Supabase PDF deletion failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF deletion failed",
+                extra={"operation": "delete", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("delete", _provider_status(exc)) from exc
         except Exception as exc:
-            logger.error("Supabase PDF deletion failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF deletion failed",
+                extra={"operation": "delete", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("delete", _provider_status(exc)) from exc
 
     def exists(self, path: str) -> bool:
@@ -193,10 +236,16 @@ class ReportStorage:
         except StorageApiError as exc:
             if _provider_status(exc) == 404:
                 return False
-            logger.error("Supabase PDF existence check failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF existence check failed",
+                extra={"operation": "exists", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("exists", _provider_status(exc)) from exc
         except Exception as exc:
-            logger.error("Supabase PDF existence check failed", extra={"status": _provider_status(exc), "error": str(exc)})
+            logger.error(
+                "Supabase PDF existence check failed",
+                extra={"operation": "exists", "status": _provider_status(exc), "error_type": type(exc).__name__},
+            )
             raise StorageOperationError("exists", _provider_status(exc)) from exc
 
 

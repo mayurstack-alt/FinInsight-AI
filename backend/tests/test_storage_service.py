@@ -29,15 +29,13 @@ def storage_client(*, is_public: bool = False):
 def test_private_bucket_upload_uses_pdf_type_and_never_upserts() -> None:
     client, bucket = storage_client()
     adapter = ReportStorage(client)
-    from io import BytesIO
-
-    stream = BytesIO(b"%PDF-test")
-    adapter.upload("user/report/annual.pdf", stream)
+    pdf_bytes = b"%PDF-test"
+    adapter.upload("user/report/annual.pdf", pdf_bytes)
     client.storage.get_bucket.assert_called_once_with(BUCKET_NAME)
     client.storage.from_.assert_called_once_with(BUCKET_NAME)
     bucket.upload.assert_called_once_with(
         "user/report/annual.pdf",
-        stream,
+        pdf_bytes,
         file_options={"content-type": "application/pdf", "upsert": "false"},
     )
 
@@ -65,6 +63,27 @@ def test_public_bucket_fails_closed() -> None:
     with pytest.raises(StorageOperationError) as error:
         ReportStorage(client).exists("user/report/file.pdf")
     assert error.value.operation == "bucket_configuration"
+
+
+def test_client_init_logs_error_type_without_exception_details(monkeypatch, caplog) -> None:
+    failure = IsADirectoryError(21, "Is a directory", "/private/test-ca")
+    monkeypatch.setattr(storage_service, "get_settings", lambda: SimpleNamespace(
+        supabase_url="https://project.example",
+        supabase_service_role_key="private-service-key",
+    ))
+    monkeypatch.setattr(storage_service, "create_client", Mock(side_effect=failure))
+    reset_storage_client()
+    with pytest.raises(StorageOperationError) as error:
+        ReportStorage().client
+    assert error.value.operation == "client_initialization"
+    assert error.value.__cause__ is failure
+    assert str(error.value) == "client_initialization"
+    record = next(record for record in caplog.records if record.name == storage_service.__name__)
+    assert record.error_type == "IsADirectoryError"
+    assert record.errno == 21
+    assert record.exc_info is None
+    assert "/private/test-ca" not in caplog.text
+    assert "private-service-key" not in caplog.text
 
 
 def test_missing_bucket_is_created_private_with_pdf_limits() -> None:
